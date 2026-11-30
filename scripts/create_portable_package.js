@@ -132,9 +132,24 @@ fs.copyFileSync(path.join(ROOT_DIR, 'CREATE_SHORTCUTS.vbs'), path.join(TARGET_DI
 fs.copyFileSync(path.join(ROOT_DIR, '1-START.bat'), path.join(TARGET_DIR, '1-START.bat'));
 fs.copyFileSync(path.join(ROOT_DIR, '2-STOP.bat'), path.join(TARGET_DIR, '2-STOP.bat'));
 fs.copyFileSync(path.join(ROOT_DIR, '3-CREATE-DESKTOP-SHORTCUT.bat'), path.join(TARGET_DIR, '3-CREATE-DESKTOP-SHORTCUT.bat'));
+fs.copyFileSync(path.join(ROOT_DIR, '4-FIX-FIREWALL-LAN.bat'), path.join(TARGET_DIR, '4-FIX-FIREWALL-LAN.bat'));
+fs.copyFileSync(path.join(ROOT_DIR, 'fix_firewall_lan.ps1'), path.join(TARGET_DIR, 'fix_firewall_lan.ps1'));
 if (fs.existsSync(path.join(ROOT_DIR, 'README.md'))) {
   fs.copyFileSync(path.join(ROOT_DIR, 'README.md'), path.join(TARGET_DIR, 'README.md'));
 }
+try {
+  const pkgInfo = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+  const { getDependenciesHash } = require('../backend/src/services/updaterService');
+  let gitSha = '';
+  try { gitSha = execSync('git rev-parse --short HEAD', { cwd: ROOT_DIR, encoding: 'utf8' }).trim(); } catch (e) {}
+  fs.writeFileSync(path.join(TARGET_DIR, 'build-info.json'), JSON.stringify({
+    version: String(pkgInfo.version || '1.1.0').trim(),
+    buildNumber: 0,
+    gitSha,
+    builtAt: new Date().toISOString(),
+    dependenciesHash: getDependenciesHash(ROOT_DIR)
+  }, null, 2), 'utf8');
+} catch (e) {}
 
 // Create README_INSTALL.txt / Instructions
 const readmeContent = `========================================================================

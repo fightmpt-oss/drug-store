@@ -589,6 +589,22 @@ async function run() {
     updater.isProtectedPath('backend/src/server.js') === false
   );
 
+  // 14.1b Auto-Release Metadata Parser & Build Comparison
+  const metaParsed = updater.parseReleaseMeta(
+    '### อัปเดต\n<!-- drugstore-meta:{"version":"1.1.0","buildNumber":12,"gitSha":"abc1234"} -->',
+    'auto-latest',
+    '2026-11-30T10:00:00Z'
+  );
+  log('UPDATER: parseReleaseMeta และ isRemoteNewer แยก Build # และ Git SHA ได้ถูกต้อง',
+    metaParsed.version === '1.1.0' &&
+    metaParsed.buildNumber === 12 &&
+    metaParsed.gitSha === 'abc1234' &&
+    updater.isRemoteNewer({ version: '1.1.0', buildNumber: 5, gitSha: 'oldsha1' }, metaParsed) === true &&
+    updater.isRemoteNewer({ version: '1.1.0', buildNumber: 12, gitSha: 'abc1234' }, metaParsed) === false &&
+    updater.isRemoteNewer({ version: '1.0.9', buildNumber: 99, gitSha: 'oldsha1' }, metaParsed) === true &&
+    updater.isRemoteNewer({ version: '1.2.0', buildNumber: 1, gitSha: 'newersha' }, metaParsed) === false
+  );
+
   // 14.2 End-to-End Temp-Dir Safe Zip Update Test (รวมการบล็อก SHA-256 ปลอม + ห้ามทับข้อมูลหน่วยบริการ)
   const tmpAppRoot = path.join(os.tmpdir(), `drugstore_upd_test_${Date.now()}`);
   const tmpStage = path.join(tmpAppRoot, '_stage');

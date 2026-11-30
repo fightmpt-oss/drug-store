@@ -51,6 +51,10 @@ async function handleOnLaunch() {
   if (process.env.JHCIS_SKIP_AUTO_UPDATE === '1') {
     process.exit(0);
   }
+  if (fs.existsSync(path.join(APP_ROOT, '.git')) && process.env.JHCIS_FORCE_UPDATE_IN_GIT !== '1') {
+    updaterService.appendUpdateLog('SKIP (on-launch): dev git workspace (.git detected)');
+    process.exit(0);
+  }
   try {
     const cfg = getConfig();
     if (cfg.autoUpdateOnLaunch === false) {

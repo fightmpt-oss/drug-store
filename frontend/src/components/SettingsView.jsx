@@ -666,7 +666,13 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                 <span>อัปเดตระบบอัตโนมัติผ่าน GitHub (Auto-Update)</span>
                 <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 font-mono">
                   v{updateState?.currentVersion || config.version || '1.1.0'}
+                  {updateState?.currentBuildNumber ? ` · Build #${updateState.currentBuildNumber}` : ''}
                 </span>
+                {updateState?.currentGitSha && (
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-mono bg-slate-100 text-slate-600 border border-slate-200">
+                    {updateState.currentGitSha}
+                  </span>
+                )}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
                 ทุก รพ.สต. / หน่วยบริการที่เชื่อมต่ออินเทอร์เน็ตสามารถอัปเดตจาก GitHub <code className="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700 font-mono font-semibold">{updateState?.updateRepo || config.updateRepo || 'fightmpt-oss/drug-store'}</code> ได้โดยไม่ต้องลง Git และไม่ทับข้อมูลคลังยาเดิม
@@ -757,7 +763,11 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                 <div>
                   <div className="font-bold text-sm text-indigo-950 flex items-center space-x-2">
                     <Sparkles className="w-4 h-4 text-indigo-600" />
-                    <span>มีเวอร์ชันใหม่พร้อมอัปเดต: v{updateState.latestVersion}</span>
+                    <span>
+                      มีเวอร์ชันใหม่พร้อมอัปเดต: v{updateState.latestVersion}
+                      {updateState.latestBuildNumber ? ` (Build #${updateState.latestBuildNumber})` : ''}
+                      {updateState.latestGitSha ? ` · ${updateState.latestGitSha}` : ''}
+                    </span>
                   </div>
                   <div className="text-[11px] text-slate-600 mt-0.5">
                     เผยแพร่เมื่อ: {updateState.release?.publishedAt ? formatDateTime(updateState.release.publishedAt) : '-'}
@@ -800,7 +810,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                     <span>
                       {applyingUpdate
                         ? 'กำลังดาวน์โหลดและติดตั้ง...'
-                        : `อัปเดตและรีสตาร์ทระบบทันที (v${updateState.latestVersion})`}
+                        : `อัปเดตและรีสตาร์ทระบบทันที (v${updateState.latestVersion}${updateState.latestBuildNumber ? ` #${updateState.latestBuildNumber}` : ''})`}
                     </span>
                   </button>
                 ) : (
@@ -819,7 +829,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                     ? `พร้อมรับอัปเดตผ่าน GitHub Releases แล้ว (ยังไม่มี Release ที่ tag ไว้บน GitHub — ปัจจุบัน v${updateState.currentVersion})`
                     : updateState?.offline
                       ? `เวอร์ชันปัจจุบัน v${updateState?.currentVersion || '1.1.0'} (ไม่สามารถเช็ก GitHub ได้ในขณะนี้ — ทำงานออฟไลน์ได้ตามปกติ)`
-                      : `ระบบเป็นเวอร์ชันล่าสุดแล้ว (v${updateState?.currentVersion || '1.1.0'})`}
+                      : `ระบบเป็นเวอร์ชันล่าสุดแล้ว (v${updateState?.currentVersion || '1.1.0'}${updateState?.currentBuildNumber ? ` · Build #${updateState.currentBuildNumber}` : ''})`}
                 </span>
               </div>
               {updateState?.lastCheckedAt && (

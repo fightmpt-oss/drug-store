@@ -4,7 +4,7 @@
  * เพื่อให้ทุก รพ.สต. / หน่วยบริการอัปเดตอัตโนมัติโดยไม่ทับ config.json, localdb และ mappings.json
  *
  * Usage:
- *   node scripts/create_release_bundle.js [--include-dtam] [--include-deps]
+ *   node scripts/create_release_bundle.js [--include-dtam] [--include-deps] [--build-number <N>] [--output-name <zipName>]
  */
 
 const fs = require('fs');
@@ -17,8 +17,18 @@ const PROJECT_ROOT = path.resolve(__dirname, '..');
 const STAGING_DIR = path.join(PROJECT_ROOT, 'build-package', 'update_staging');
 const RELEASE_DIR = path.join(PROJECT_ROOT, 'build-package', 'release');
 
+function getArgValue(flag, fallback = '') {
+  const idx = process.argv.indexOf(flag);
+  if (idx !== -1 && idx + 1 < process.argv.length) {
+    return process.argv[idx + 1];
+  }
+  return fallback;
+}
+
 const includeDtam = process.argv.includes('--include-dtam');
 const includeDeps = process.argv.includes('--include-deps');
+const buildNumber = Number(getArgValue('--build-number', process.env.GITHUB_RUN_NUMBER || '0')) || 0;
+const customOutputName = getArgValue('--output-name', '');
 
 function copyDirSafe(src, dest, relBase) {
   if (!fs.existsSync(src)) return;
@@ -59,7 +69,7 @@ function main() {
   } catch (e) {}
 
   console.log('========================================================================');
-  console.log(` 📦 Building GitHub Release Update Bundle v${version} (${gitSha})`);
+  console.log(` 📦 Building GitHub Release Update Bundle v${version} (Build #${buildNumber}, ${gitSha})`);
   console.log(`    Include DTAM master: ${includeDtam} | Include node_modules: ${includeDeps}`);
   console.log('========================================================================');
 
@@ -82,6 +92,8 @@ function main() {
     '1-START.bat',
     '2-STOP.bat',
     '3-CREATE-DESKTOP-SHORTCUT.bat',
+    '4-FIX-FIREWALL-LAN.bat',
+    'fix_firewall_lan.ps1',
     'drug-store.ico',
     'README.md'
   ];
@@ -128,39 +140,59 @@ function main() {
     );
   }
 
-  const manifest = {
+  const builtAt = new Date().toISOString();
+  const buildInfo = {
     version,
+    buildNumber,
     gitSha,
-    builtAt: new Date().toISOString(),
-    dependenciesHash: depsHash,
+    builtAt,
+    dependenciesHash: depsHash
+  };
+  const manifest = {
+    ...buildInfo,
     includesDtam: includeDtam,
     includesNodeModules: includeDeps
   };
   fs.writeFileSync(path.join(STAGING_DIR, 'update-manifest.json'), JSON.stringify(manifest, null, 2), 'utf8');
+  fs.writeFileSync(path.join(STAGING_DIR, 'build-info.json'), JSON.stringify(buildInfo, null, 2), 'utf8');
 
-  // 3. Compress via .NET ZipFile
+  // 3. Compress (Windows: .NET ZipFile | Linux/macOS CI: zip -qr)
   console.log('[3/4] Creating update zip archive...');
-  const zipName = `drugstore-update-v${version}.zip`;
-  const shaName = `drugstore-update-v${version}.sha256`;
+  const rawName = customOutputName ? path.basename(customOutputName) : `drugstore-update-v${version}.zip`;
+  const zipName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`;
+  const shaName = zipName.replace(/\.zip$/i, '.sha256');
   const zipPath = path.join(RELEASE_DIR, zipName);
   const shaPath = path.join(RELEASE_DIR, shaName);
 
   if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
   if (fs.existsSync(shaPath)) fs.unlinkSync(shaPath);
 
-  const esc = s => String(s).replace(/'/g, "''");
-  const psScript = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${esc(STAGING_DIR)}', '${esc(zipPath)}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`;
-  execFileSync(
-    'powershell.exe',
-    ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', psScript],
-    { windowsHide: true, stdio: 'inherit' }
-  );
+  if (process.platform === 'win32') {
+    const esc = s => String(s).replace(/'/g, "''");
+    const psScript = `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${esc(STAGING_DIR)}', '${esc(zipPath)}', [System.IO.Compression.CompressionLevel]::Optimal, $false)`;
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command', psScript],
+      { windowsHide: true, stdio: 'inherit' }
+    );
+  } else {
+    execFileSync('zip', ['-qr', zipPath, '.'], { cwd: STAGING_DIR, stdio: 'inherit' });
+  }
 
-  // 4. Write SHA-256 checksum & cleanup
+  // 4. Write SHA-256 checksum, release-meta.json & cleanup
   console.log('[4/4] Computing SHA-256 & cleaning staging...');
   const zipBuf = fs.readFileSync(zipPath);
   const sha256 = crypto.createHash('sha256').update(zipBuf).digest('hex');
   fs.writeFileSync(shaPath, `${sha256}  ${zipName}\n`, 'utf8');
+
+  const releaseMeta = {
+    ...buildInfo,
+    zipName,
+    shaName,
+    sha256,
+    sizeBytes: zipBuf.length
+  };
+  fs.writeFileSync(path.join(RELEASE_DIR, 'release-meta.json'), JSON.stringify(releaseMeta, null, 2), 'utf8');
 
   fs.rmSync(STAGING_DIR, { recursive: true, force: true });
 

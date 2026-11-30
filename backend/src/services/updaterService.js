@@ -13,8 +13,6 @@ const http = require('http');
 const { URL } = require('url');
 const { execFileSync, spawn } = require('child_process');
 
-const { getConfig } = require('../config/db');
-
 const APP_ROOT = path.resolve(__dirname, '../../..');
 const DEFAULT_REPO = 'fightmpt-oss/drug-store';
 const REPO_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
@@ -86,6 +84,81 @@ function getCurrentVersion(rootDir = APP_ROOT) {
     }
   } catch (e) {}
   return '1.0.0';
+}
+
+function getLocalBuildInfo(rootDir = APP_ROOT) {
+  const version = getCurrentVersion(rootDir);
+  try {
+    const buildPath = path.join(rootDir, 'build-info.json');
+    if (fs.existsSync(buildPath)) {
+      const info = JSON.parse(fs.readFileSync(buildPath, 'utf8'));
+      if (info && typeof info === 'object') {
+        return {
+          version: info.version ? String(info.version).trim() : version,
+          buildNumber: Number(info.buildNumber) || 0,
+          gitSha: info.gitSha ? String(info.gitSha).trim() : '',
+          builtAt: info.builtAt ? String(info.builtAt).trim() : ''
+        };
+      }
+    }
+  } catch (e) {}
+  return { version, buildNumber: 0, gitSha: '', builtAt: '' };
+}
+
+function parseReleaseMeta(body, tagName, publishedAt = null) {
+  const rawBody = String(body || '');
+  const cleanTagVer = String(tagName || '').trim().replace(/^v/i, '');
+  let meta = null;
+
+  const m = rawBody.match(/<!--\s*drugstore-meta:(\{[\s\S]*?\})\s*-->/);
+  if (m && m[1]) {
+    try {
+      meta = JSON.parse(m[1]);
+    } catch (e) {}
+  }
+
+  const version = meta?.version
+    ? String(meta.version).trim().replace(/^v/i, '')
+    : (/^\d+\.\d+\.\d+/.test(cleanTagVer) ? cleanTagVer : '');
+
+  return {
+    version: version || '0.0.0',
+    buildNumber: Number(meta?.buildNumber) || 0,
+    gitSha: meta?.gitSha ? String(meta.gitSha).trim() : '',
+    builtAt: meta?.builtAt ? String(meta.builtAt).trim() : (publishedAt ? String(publishedAt).trim() : ''),
+    dependenciesHash: meta?.dependenciesHash ? String(meta.dependenciesHash).trim() : '',
+    cleanBody: rawBody.replace(/<!--\s*drugstore-meta:[\s\S]*?-->/g, '').trim()
+  };
+}
+
+function isRemoteNewer(localInfo, remoteInfo) {
+  if (!remoteInfo || !remoteInfo.version) return false;
+  const localVer = localInfo?.version || '1.0.0';
+  const cmp = compareSemver(remoteInfo.version, localVer);
+  if (cmp > 0) return true;
+  if (cmp < 0) return false;
+
+  // เวอร์ชัน semver เท่ากัน: เปรียบเทียบ buildNumber / gitSha สำหรับ Auto-Release
+  const localSha = localInfo?.gitSha ? String(localInfo.gitSha).trim() : '';
+  const remoteSha = remoteInfo?.gitSha ? String(remoteInfo.gitSha).trim() : '';
+  if (localSha && remoteSha && localSha === remoteSha) {
+    return false;
+  }
+
+  const localBuild = Number(localInfo?.buildNumber) || 0;
+  const remoteBuild = Number(remoteInfo?.buildNumber) || 0;
+  if (remoteBuild > localBuild) {
+    return true;
+  }
+
+  if (localSha && remoteSha && localSha !== remoteSha) {
+    if (remoteInfo.builtAt && localInfo.builtAt) {
+      return new Date(remoteInfo.builtAt).getTime() > new Date(localInfo.builtAt).getTime();
+    }
+    if (!localInfo.builtAt) return true;
+  }
+
+  return false;
 }
 
 function getDependenciesHash(rootDir = APP_ROOT) {
@@ -172,8 +245,17 @@ function getTargetRepo(overrideRepo) {
   let repo = overrideRepo;
   if (!repo) {
     try {
+      const { getConfig } = require('../config/db');
       repo = getConfig().updateRepo;
-    } catch (e) {}
+    } catch (e) {
+      // Fallback สำหรับสภาพแวดล้อม CI หรือสคริปต์ที่ไม่ต้องโหลด db.js/mysql2
+      try {
+        const cfgPath = path.join(APP_ROOT, 'backend', 'config.json');
+        if (fs.existsSync(cfgPath)) {
+          repo = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).updateRepo;
+        }
+      } catch (e2) {}
+    }
   }
   if (repo && REPO_RE.test(String(repo).trim())) {
     return String(repo).trim();
@@ -314,15 +396,24 @@ function collectFilesRecursively(baseDir, currentDir = baseDir) {
 
 async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride = '' } = {}) {
   const repo = getTargetRepo(repoOverride);
-  const currentVersion = getCurrentVersion();
+  const localInfo = getLocalBuildInfo();
+  const currentVersion = localInfo.version;
   const lastUpdateNotice = readUpdateNotice();
 
   const now = Date.now();
   if (!force && cachedCheck && cachedRepo === repo && (now - cachedAt) < CHECK_CACHE_TTL_MS) {
+    const remoteMeta = {
+      version: cachedCheck.latestVersion || currentVersion,
+      buildNumber: cachedCheck.latestBuildNumber || 0,
+      gitSha: cachedCheck.latestGitSha || '',
+      builtAt: cachedCheck.release?.publishedAt || ''
+    };
     return {
       ...cachedCheck,
       currentVersion,
-      hasUpdate: cachedCheck.latestVersion ? compareSemver(cachedCheck.latestVersion, currentVersion) > 0 : false,
+      currentBuildNumber: localInfo.buildNumber,
+      currentGitSha: localInfo.gitSha,
+      hasUpdate: cachedCheck.latestVersion ? isRemoteNewer(localInfo, remoteMeta) : false,
       lastUpdateNotice
     };
   }
@@ -337,7 +428,11 @@ async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride =
       const result = {
         success: true,
         currentVersion,
+        currentBuildNumber: localInfo.buildNumber,
+        currentGitSha: localInfo.gitSha,
         latestVersion: currentVersion,
+        latestBuildNumber: localInfo.buildNumber,
+        latestGitSha: localInfo.gitSha,
         hasUpdate: false,
         noReleaseYet: true,
         updateRepo: repo,
@@ -358,6 +453,8 @@ async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride =
         offline: true,
         checkError: `ไม่สามารถตรวจสอบได้ชั่วคราว: ${msg}`,
         currentVersion,
+        currentBuildNumber: localInfo.buildNumber,
+        currentGitSha: localInfo.gitSha,
         hasUpdate: false,
         updateRepo: repo,
         release: null,
@@ -372,6 +469,8 @@ async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride =
         offline: true,
         checkError: `GitHub ตอบกลับ HTTP ${res.status}`,
         currentVersion,
+        currentBuildNumber: localInfo.buildNumber,
+        currentGitSha: localInfo.gitSha,
         hasUpdate: false,
         updateRepo: repo,
         release: null,
@@ -382,16 +481,19 @@ async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride =
 
     const rel = res.data;
     const tagName = String(rel.tag_name || rel.name || '').trim();
-    const latestVersion = tagName.replace(/^v/i, '') || currentVersion;
+    const parsedMeta = parseReleaseMeta(rel.body, tagName, rel.published_at || null);
+    const latestVersion = parsedMeta.version && parsedMeta.version !== '0.0.0'
+      ? parsedMeta.version
+      : (tagName.replace(/^v/i, '') || currentVersion);
     const assets = Array.isArray(rel.assets) ? rel.assets : [];
 
     const zipAsset =
-      assets.find(a => /^drugstore-update-.*\.zip$/i.test(a.name || '')) ||
+      assets.find(a => /^drugstore-update.*\.zip$/i.test(a.name || '')) ||
       assets.find(a => /\.zip$/i.test(a.name || '')) ||
       null;
 
     const shaAsset =
-      assets.find(a => /^drugstore-update-.*\.sha256$/i.test(a.name || '')) ||
+      assets.find(a => /^drugstore-update.*\.sha256$/i.test(a.name || '')) ||
       assets.find(a => /\.sha256$/i.test(a.name || '')) ||
       null;
 
@@ -400,18 +502,27 @@ async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride =
       assets.find(a => /\.exe$/i.test(a.name || '')) ||
       null;
 
-    const hasUpdate = compareSemver(latestVersion, currentVersion) > 0;
+    const hasUpdate = isRemoteNewer(localInfo, {
+      version: latestVersion,
+      buildNumber: parsedMeta.buildNumber,
+      gitSha: parsedMeta.gitSha,
+      builtAt: parsedMeta.builtAt
+    });
     const result = {
       success: true,
       currentVersion,
+      currentBuildNumber: localInfo.buildNumber,
+      currentGitSha: localInfo.gitSha,
       latestVersion,
+      latestBuildNumber: parsedMeta.buildNumber,
+      latestGitSha: parsedMeta.gitSha,
       hasUpdate,
       noReleaseYet: false,
       updateRepo: repo,
       release: {
         tagName,
         name: rel.name || tagName,
-        body: rel.body || '',
+        body: parsedMeta.cleanBody,
         publishedAt: rel.published_at || null,
         htmlUrl: rel.html_url || `https://github.com/${repo}/releases`,
         zipUrl: zipAsset ? zipAsset.browser_download_url : null,
@@ -436,6 +547,8 @@ async function checkForUpdates({ force = false, timeoutMs = 4000, repoOverride =
       offline: true,
       checkError: err.message,
       currentVersion,
+      currentBuildNumber: localInfo.buildNumber,
+      currentGitSha: localInfo.gitSha,
       hasUpdate: false,
       updateRepo: repo,
       release: null,
@@ -552,10 +665,31 @@ async function applyUpdateFromZip({
       fs.copyFileSync(fullPath, targetPath);
     }
 
-    // 8. บันทึกสถานะอัปเดตสำเร็จลง localdb และ logs/updater.log
+    // 8. เขียน build-info.json เพื่อให้รอบถัดไปรู้จักเลข Build/Commit ล่าสุดที่ติดตั้งแล้ว
+    const targetBuildNumber = Number(manifest?.buildNumber) || 0;
+    const targetGitSha = manifest?.gitSha ? String(manifest.gitSha).trim() : '';
+    const buildInfoTarget = path.join(rootDir, 'build-info.json');
+    if (manifest && (manifest.buildNumber || manifest.gitSha) && !fs.existsSync(buildInfoTarget)) {
+      try {
+        fs.writeFileSync(
+          buildInfoTarget,
+          JSON.stringify({
+            version: toVersion,
+            buildNumber: targetBuildNumber,
+            gitSha: targetGitSha,
+            builtAt: manifest.builtAt || new Date().toISOString()
+          }, null, 2),
+          'utf8'
+        );
+      } catch (e) {}
+    }
+
+    // 9. บันทึกสถานะอัปเดตสำเร็จลง localdb และ logs/updater.log
     writeUpdateNotice({
       fromVersion,
       toVersion,
+      buildNumber: targetBuildNumber,
+      gitSha: targetGitSha,
       updatedAt: new Date().toISOString(),
       mode,
       actor,
@@ -563,11 +697,13 @@ async function applyUpdateFromZip({
       filesUpdated: safeFiles.length
     }, rootDir);
 
-    appendUpdateLog(`SUCCESS (${mode}): updated v${fromVersion} -> v${toVersion} (${safeFiles.length} files) by ${actor}`, rootDir);
+    appendUpdateLog(`SUCCESS (${mode}): updated v${fromVersion} -> v${toVersion}${targetBuildNumber ? ` (Build #${targetBuildNumber})` : ''} (${safeFiles.length} files) by ${actor}`, rootDir);
     return {
       success: true,
       fromVersion,
       toVersion,
+      buildNumber: targetBuildNumber,
+      gitSha: targetGitSha,
       filesUpdated: safeFiles.length
     };
   } catch (err) {
@@ -691,8 +827,11 @@ module.exports = {
   APP_ROOT,
   DEFAULT_REPO,
   getCurrentVersion,
+  getLocalBuildInfo,
   getDependenciesHash,
   compareSemver,
+  parseReleaseMeta,
+  isRemoteNewer,
   isProtectedPath,
   checkForUpdates,
   applyUpdateFromZip,

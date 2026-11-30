@@ -1,0 +1,92 @@
+name: Auto Release Update Package
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: auto-release-main
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm --prefix frontend ci
+
+      - name: Run strict lint & contract audit
+        run: node scripts/lint_strict.js
+
+      - name: Build rolling update bundle
+        run: node scripts/create_release_bundle.js --output-name drugstore-update.zip --build-number "${{ github.run_number }}"
+
+      - name: Prepare release notes & metadata
+        id: meta
+        run: |
+          node -e '
+            const fs = require("fs");
+            const { execSync } = require("child_process");
+            const meta = JSON.parse(fs.readFileSync("build-package/release/release-meta.json", "utf8"));
+            let subject = "";
+            try { subject = execSync("git log -1 --pretty=%s", { encoding: "utf8" }).trim(); } catch (e) {}
+            const metaPayload = {
+              version: meta.version,
+              buildNumber: meta.buildNumber,
+              gitSha: meta.gitSha,
+              builtAt: meta.builtAt,
+              dependenciesHash: meta.dependenciesHash
+            };
+            const notes = [
+              `### อัปเดตอัตโนมัติ v${meta.version} (Build #${meta.buildNumber} · \`${meta.gitSha}\`)`,
+              "",
+              subject ? `- **การเปลี่ยนแปลงล่าสุด:** ${subject}` : "",
+              `- **SHA-256 (\`${meta.zipName}\`):** \`${meta.sha256}\``,
+              `- **ความปลอดภัยข้อมูล:** ข้ามไฟล์ \`config.json\`, \`mappings.json\` และ \`localdb/*\` ของทุก รพ.สต. 100%`,
+              "",
+              `<!-- drugstore-meta:${JSON.stringify(metaPayload)} -->`
+            ].filter(Boolean).join("\n");
+            fs.writeFileSync("release-notes.md", notes + "\n", "utf8");
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `title=v${meta.version} (Build #${meta.buildNumber} - ${meta.gitSha})\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `zip_path=build-package/release/${meta.zipName}\n`);
+            fs.appendFileSync(process.env.GITHUB_OUTPUT, `sha_path=build-package/release/${meta.shaName}\n`);
+          '
+
+      - name: Publish or update rolling GitHub Release (auto-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git tag -f auto-latest HEAD
+          git push -f origin auto-latest
+
+          if gh release view auto-latest >/dev/null 2>&1; then
+            gh release upload auto-latest "${{ steps.meta.outputs.zip_path }}" "${{ steps.meta.outputs.sha_path }}" --clobber
+            gh release edit auto-latest \
+              --title "${{ steps.meta.outputs.title }}" \
+              --notes-file release-notes.md \
+              --latest
+          else
+            gh release create auto-latest \
+              "${{ steps.meta.outputs.zip_path }}" \
+              "${{ steps.meta.outputs.sha_path }}" \
+              --title "${{ steps.meta.outputs.title }}" \
+              --notes-file release-notes.md \
+              --latest
+          fi

@@ -80,6 +80,7 @@ bin/
 dist/
 frontend/dist/
 build-package/
+build-info.json
 *.exe
 *.zip
 *.tar.gz

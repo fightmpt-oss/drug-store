@@ -185,12 +185,31 @@ fs.copyFileSync(path.join(PROJECT_ROOT, 'CREATE_SHORTCUTS.vbs'), path.join(STAGI
 fs.copyFileSync(path.join(PROJECT_ROOT, '1-START.bat'), path.join(STAGING_DIR, '1-START.bat'));
 fs.copyFileSync(path.join(PROJECT_ROOT, '2-STOP.bat'), path.join(STAGING_DIR, '2-STOP.bat'));
 fs.copyFileSync(path.join(PROJECT_ROOT, '3-CREATE-DESKTOP-SHORTCUT.bat'), path.join(STAGING_DIR, '3-CREATE-DESKTOP-SHORTCUT.bat'));
+fs.copyFileSync(path.join(PROJECT_ROOT, '4-FIX-FIREWALL-LAN.bat'), path.join(STAGING_DIR, '4-FIX-FIREWALL-LAN.bat'));
+fs.copyFileSync(path.join(PROJECT_ROOT, 'fix_firewall_lan.ps1'), path.join(STAGING_DIR, 'fix_firewall_lan.ps1'));
 if (fs.existsSync(path.join(PROJECT_ROOT, 'README.md'))) {
   fs.copyFileSync(path.join(PROJECT_ROOT, 'README.md'), path.join(STAGING_DIR, 'README.md'));
 }
 if (fs.existsSync(path.join(PROJECT_ROOT, 'package.json'))) {
   fs.copyFileSync(path.join(PROJECT_ROOT, 'package.json'), path.join(STAGING_DIR, 'package.json'));
 }
+
+// Write initial build-info.json for auto-updater tracking
+try {
+  const pkgInfo = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
+  const { getDependenciesHash } = require('../backend/src/services/updaterService');
+  let gitSha = '';
+  try {
+    gitSha = execSync('git rev-parse --short HEAD', { cwd: PROJECT_ROOT, encoding: 'utf8' }).trim();
+  } catch (e) {}
+  fs.writeFileSync(path.join(STAGING_DIR, 'build-info.json'), JSON.stringify({
+    version: String(pkgInfo.version || '1.1.0').trim(),
+    buildNumber: 0,
+    gitSha,
+    builtAt: new Date().toISOString(),
+    dependenciesHash: getDependenciesHash(PROJECT_ROOT)
+  }, null, 2), 'utf8');
+} catch (e) {}
 
 // install_finish.vbs (UTF-16LE with BOM — runs via wscript.exe with ZERO black CMD window!)
 const installFinishVbsLines = [
@@ -267,13 +286,24 @@ const installFinishVbsLines = [
   'scStart.Save',
   'On Error GoTo 0',
   '',
+  '\' 2b. Auto-Configure Windows Firewall (Port 5050 + Allow/Unblock node.exe for LAN & Wi-Fi Smartphones)',
+  'On Error Resume Next',
+  'Dim fwScript, psFirewallCmd',
+  'fwScript = appDir & "\\fix_firewall_lan.ps1"',
+  'If fso.FileExists(fwScript) Then',
+  '    psFirewallCmd = "powershell.exe -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File """ & fwScript & """ -AppDir """ & appDir & """ -Silent"',
+  '    WshShell.Run psFirewallCmd, 0, True',
+  'End If',
+  'On Error GoTo 0',
+  '',
   '\' 3. Prompt user to launch immediately (skipped only if --silent)',
   'If Not silentMode Then',
   '    ans = MsgBox("ติดตั้งระบบบริหารคลังยา รพ.สต. (JHCIS Drug Stock) สำเร็จเรียบร้อยแล้ว!" & vbCrLf & vbCrLf & _',
   '                 "• โฟลเดอร์ติดตั้ง: " & appDir & vbCrLf & _',
+  '                 "• เปิด Windows Firewall พอร์ต 5050 และปลดบล็อก node.exe ให้เครื่องลูกข่าย/มือถือใน Wi-Fi เข้าใช้ได้ทันที" & vbCrLf & _',
   '                 "• กรณีอัปเกรดทับของเดิม: รักษา config.json, mappings.json และข้อมูลสต็อกเดิมไว้ครบถ้วน" & vbCrLf & _',
   '                 "• สร้างไอคอน [JHCIS Drug Stock] รูปคลังยาสีเขียวไว้ที่หน้าจอ Desktop และเมนู Start เรียบร้อยแล้ว" & vbCrLf & _',
-  '                 "• เปิดทำงานผ่านไอคอนได้ทันทีโดยไม่มีหน้าต่างจอดำ (CMD)" & vbCrLf & vbCrLf & _',
+  '                 "• รองรับอัปเดตเวอร์ชันใหม่อัตโนมัติผ่าน GitHub เมื่อเปิดผ่านไอคอน Desktop" & vbCrLf & vbCrLf & _',
   '                 "ต้องการเปิดเข้าใช้งานโปรแกรมคลังยา รพ.สต. ตอนนี้เลยหรือไม่?", _',
   '                 vbYesNo + vbInformation, "ติดตั้งสำเร็จ (JHCIS Drug Stock)")',
   '',
@@ -307,8 +337,8 @@ const sfxCommentLines = [
   '',
   'คุณสมบัติการติดตั้ง:',
   '• รองรับทั้งติดตั้งใหม่และการอัปเกรดทับเครื่องเดิม (หยุดเซิร์ฟเวอร์เดิมอัตโนมัติ ไม่ทับค่าตั้งค่า/ข้อมูลเดิม)',
-  '• สร้างไอคอนรูปคลังยาสีเขียว "JHCIS Drug Stock" บนหน้าจอ Desktop และเมนู Start อัตโนมัติ',
-  '• เปิดใช้งานผ่านไอคอนได้ทันทีแบบไร้หน้าต่างจอดำ (No CMD Window)',
+  '• ขอสิทธิ์ Administrator และตั้งค่า Windows Firewall พอร์ต 5050 + ลบกฎบล็อก node.exe อัตโนมัติ (รองรับ LAN และมือถือผ่าน Wi-Fi)',
+  '• สร้างไอคอนรูปคลังยาสีเขียว "JHCIS Drug Stock" บนหน้าจอ Desktop และเมนู Start พร้อมอัปเดตอัตโนมัติผ่าน GitHub',
   '• อ่านฐานข้อมูล JHCIS แบบ Read-Only 100% พร้อมระบบสำรองข้อมูลและนำเข้า Excel/PDF อัตโนมัติ',
   '}',
   'Presetup=powershell.exe -NoProfile -WindowStyle Hidden -Command "Get-NetTCPConnection -LocalPort 5050 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }"',
@@ -330,8 +360,25 @@ const rarCmd = `"${WINRAR_EXE}" a -sfx -m5 -r -scuc -iicon"${ICON_FILE}" -z"${sf
 console.log('      Executing: ' + rarCmd);
 execSync(rarCmd, { cwd: STAGING_DIR, stdio: 'inherit' });
 
-// Also make Thai named copy
+// Patch embedded PE UAC manifest to requireAdministrator (exact 28-byte swap, zero offset shift) + verify SFX integrity
 if (fs.existsSync(OUTPUT_EXE)) {
+  const buf = fs.readFileSync(OUTPUT_EXE);
+  const oldStr = 'level="asInvoker"           ';
+  const newStr = 'level="requireAdministrator"';
+  if (Buffer.byteLength(oldStr, 'ascii') !== Buffer.byteLength(newStr, 'ascii')) {
+    throw new Error('Manifest UAC replacement byte length mismatch');
+  }
+  const idx = buf.indexOf(Buffer.from(oldStr, 'ascii'));
+  if (idx === -1) {
+    throw new Error('Could not locate asInvoker UAC manifest string in SFX stub');
+  }
+  Buffer.from(newStr, 'ascii').copy(buf, idx);
+  fs.writeFileSync(OUTPUT_EXE, buf);
+  console.log('      🔐 Patched SFX UAC Manifest: level="requireAdministrator" (auto-prompts Admin UAC)');
+
+  console.log('      🧪 Verifying SFX archive integrity (rar.exe t)...');
+  execSync(`"${WINRAR_EXE}" t "${OUTPUT_EXE}"`, { stdio: 'inherit' });
+
   fs.copyFileSync(OUTPUT_EXE, OUTPUT_EXE_THAI);
   const sizeMb = (fs.statSync(OUTPUT_EXE).size / (1024 * 1024)).toFixed(2);
   console.log('\n========================================================================');
@@ -339,6 +386,8 @@ if (fs.existsSync(OUTPUT_EXE)) {
   console.log(` 📁 File (EN): ${OUTPUT_EXE} (${sizeMb} MB)`);
   console.log(` 📁 File (TH): ${OUTPUT_EXE_THAI} (${sizeMb} MB)`);
   console.log(' 🎯 Default Path: C:\\Drug Store');
+  console.log(' 🔐 UAC Elevation: requireAdministrator (Auto-requests Admin for Firewall setup)');
+  console.log(' 🔥 LAN Firewall: Auto-opens TCP 5050 + Removes Block rules + Allows node.exe');
   console.log(' 🟢 Custom Icon: Modern Green Drug Store (applied to EXE, Desktop & Start Menu)');
   console.log(' 🖥️  Launch Mode: 100% Windowless (wscript.exe + START_SILENT.vbs — No CMD window)');
   console.log('========================================================================\n');

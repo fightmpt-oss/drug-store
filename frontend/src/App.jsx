@@ -364,54 +364,69 @@ export default function App() {
         )}
 
         {/* แถบแจ้งเตือนเวอร์ชันใหม่บน GitHub / อัปเดตสำเร็จ */}
-        {updateInfo?.hasUpdate && dismissedUpdateTag !== updateInfo?.latestVersion && (
-          <div className="px-4 sm:px-8 py-2 bg-indigo-50 border-b border-indigo-200 text-indigo-900 text-xs flex flex-wrap items-center justify-between gap-2 no-print">
-            <div className="flex items-center space-x-2">
-              <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">อัปเดตใหม่</span>
-              <span>
-                พบเวอร์ชันใหม่ <b>v{updateInfo.latestVersion}</b> บน GitHub (เวอร์ชันปัจจุบัน v{updateInfo.currentVersion}) — ข้อมูลคลังยาเดิมของหน่วยบริการจะไม่สูญหาย
-              </span>
-            </div>
-            <div className="flex items-center space-x-2">
-              <button
-                type="button"
-                onClick={() => setActiveTab('settings')}
-                className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors"
-              >
-                ดูรายละเอียด / อัปเดต
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDismissedUpdateTag(updateInfo.latestVersion || '');
-                  try { sessionStorage.setItem('jhcis_dismissed_update_tag', updateInfo.latestVersion || ''); } catch (e) {}
-                }}
-                className="text-indigo-400 hover:text-indigo-700 px-1.5 py-0.5 text-xs font-bold"
-                title="ซ่อนชั่วคราว"
-              >
-                ✕
-              </button>
-            </div>
-          </div>
-        )}
+        {(() => {
+          const latestKey = `${updateInfo?.latestVersion || ''}#${updateInfo?.latestBuildNumber || updateInfo?.latestGitSha || 0}`;
+          const currentKey = `${updateInfo?.currentVersion || ''}#${updateInfo?.currentBuildNumber || updateInfo?.lastUpdateNotice?.buildNumber || 0}`;
+          const noticeKey = updateInfo?.lastUpdateNotice?.toVersion
+            ? `${updateInfo.lastUpdateNotice.toVersion}#${updateInfo.lastUpdateNotice.buildNumber || 0}`
+            : '';
+          const latestBuildLabel = updateInfo?.latestBuildNumber ? ` (Build #${updateInfo.latestBuildNumber})` : '';
+          const currentBuildLabel = updateInfo?.currentBuildNumber ? ` (Build #${updateInfo.currentBuildNumber})` : '';
 
-        {!updateInfo?.hasUpdate && updateInfo?.lastUpdateNotice?.toVersion === updateInfo?.currentVersion && seenUpdatedVer !== updateInfo?.currentVersion && (
-          <div className="px-4 sm:px-8 py-2 bg-emerald-50 border-b border-emerald-200 text-emerald-900 text-xs flex items-center justify-between gap-2 no-print">
-            <div>
-              ✅ อัปเดตระบบเป็นเวอร์ชัน <b>v{updateInfo.currentVersion}</b> เรียบร้อยแล้ว (สำรองข้อมูลก่อนอัปเดตอัตโนมัติไว้ในโฟลเดอร์ <code className="font-mono">backup/</code>)
-            </div>
-            <button
-              type="button"
-              onClick={() => {
-                setSeenUpdatedVer(updateInfo.currentVersion || '');
-                try { localStorage.setItem('jhcis_seen_updated_ver', updateInfo.currentVersion || ''); } catch (e) {}
-              }}
-              className="text-emerald-600 hover:text-emerald-900 px-2 py-0.5 text-xs font-bold"
-            >
-              รับทราบ ✕
-            </button>
-          </div>
-        )}
+          if (updateInfo?.hasUpdate && dismissedUpdateTag !== latestKey) {
+            return (
+              <div className="px-4 sm:px-8 py-2 bg-indigo-50 border-b border-indigo-200 text-indigo-900 text-xs flex flex-wrap items-center justify-between gap-2 no-print">
+                <div className="flex items-center space-x-2">
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-600 text-white">อัปเดตใหม่</span>
+                  <span>
+                    พบเวอร์ชันใหม่ <b>v{updateInfo.latestVersion}{latestBuildLabel}</b> บน GitHub (ปัจจุบัน v{updateInfo.currentVersion}{currentBuildLabel}) — ข้อมูลคลังยาเดิมของหน่วยบริการจะไม่สูญหาย
+                  </span>
+                </div>
+                <div className="flex items-center space-x-2">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors"
+                  >
+                    ดูรายละเอียด / อัปเดต
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDismissedUpdateTag(latestKey);
+                      try { sessionStorage.setItem('jhcis_dismissed_update_tag', latestKey); } catch (e) {}
+                    }}
+                    className="text-indigo-400 hover:text-indigo-700 px-1.5 py-0.5 text-xs font-bold"
+                    title="ซ่อนชั่วคราว"
+                  >
+                    ✕
+                  </button>
+                </div>
+              </div>
+            );
+          }
+
+          if (!updateInfo?.hasUpdate && noticeKey && noticeKey === currentKey && seenUpdatedVer !== noticeKey) {
+            return (
+              <div className="px-4 sm:px-8 py-2 bg-emerald-50 border-b border-emerald-200 text-emerald-900 text-xs flex items-center justify-between gap-2 no-print">
+                <div>
+                  ✅ อัปเดตระบบเป็นเวอร์ชัน <b>v{updateInfo.currentVersion}{currentBuildLabel}</b> เรียบร้อยแล้ว (สำรองข้อมูลก่อนอัปเดตอัตโนมัติไว้ในโฟลเดอร์ <code className="font-mono">backup/</code>)
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSeenUpdatedVer(noticeKey);
+                    try { localStorage.setItem('jhcis_seen_updated_ver', noticeKey); } catch (e) {}
+                  }}
+                  className="text-emerald-600 hover:text-emerald-900 px-2 py-0.5 text-xs font-bold"
+                >
+                  รับทราบ ✕
+                </button>
+              </div>
+            );
+          }
+          return null;
+        })()}
 
         {/* Main View Area */}
         <main className="flex-1 pb-16">
