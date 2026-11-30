@@ -390,7 +390,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
         amount: qty,
         conversionFactor: factor,
         counterYield: qty * factor,
-        mainStoreUnit,
+        mainStoreUnit: mainUnit,
         counterUnit,
         date: withdrawDate,
         note: withdrawNote

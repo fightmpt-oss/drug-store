@@ -165,7 +165,7 @@ export default function MobileSubstockView({ initialDrugCode }) {
         amount: qty,
         conversionFactor: factor,
         counterYield: qty * factor,
-        mainStoreUnit,
+        mainStoreUnit: mainUnit,
         counterUnit,
         date: withdrawDate,
         note: withdrawNote

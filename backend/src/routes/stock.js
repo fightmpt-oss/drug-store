@@ -382,8 +382,8 @@ router.post('/substock/transfer', async (req, res) => {
     const factor = Number(settings.conversionFactor) > 1 ? Number(settings.conversionFactor) : 1;
     const numAmount = Number(amount) || 0;
     const counterYield = numAmount * factor;
-    const mainStoreUnit = settings.mainStoreUnit || (factor > 1 ? 'กระปุก' : 'หน่วย');
-    const counterUnit = settings.counterUnit || 'หน่วย';
+    const mainStoreUnit = settings.mainStoreUnit || req.body.mainStoreUnit || (factor > 1 ? 'กระปุก' : 'หน่วย');
+    const counterUnit = settings.counterUnit || req.body.counterUnit || 'หน่วย';
 
     const saved = await saveSubstockTransfer({
       drugcode,
