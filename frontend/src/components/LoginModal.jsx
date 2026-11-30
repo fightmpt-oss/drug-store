@@ -316,7 +316,8 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
   const activeUserObj = usersList.find(u => u.username === selectedUsername);
 
   return (
-    <div className="fixed inset-0 z-50 bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col items-center justify-center p-4 overflow-y-auto min-h-screen text-slate-800 selection:bg-emerald-200">
+    <div className="fixed inset-0 z-50 bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col items-center p-4 py-6 overflow-y-auto text-slate-800 selection:bg-emerald-200">
+      <div className="my-auto w-full flex flex-col items-center">
 
       {/* Header Bar ด้านบนสุด */}
       <div className="text-center text-white mb-5 space-y-2 max-w-lg">
@@ -552,6 +553,21 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
                     className="text-xs text-slate-500 hover:text-slate-800 underline font-semibold cursor-pointer"
                   >
                     ข้ามไปหน้าเลือกผู้ใช้ (ใช้ฐานข้อมูลเดิมที่เชื่อมต่ออยู่แล้ว)
+                  </button>
+                </div>
+              )}
+
+              {setupStatus?.mode === 'demo' && !setupStatus?.isConnected && (
+                <div className="pt-2 text-center border-t border-slate-100 mt-2">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await loadUsersList();
+                      setCurrentStep('login');
+                    }}
+                    className="text-xs text-amber-700 hover:text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3 py-1.5 rounded-xl font-bold cursor-pointer transition-colors"
+                  >
+                    🧪 เข้าใช้งานโหมดจำลองข้อมูล (Demo Mode)
                   </button>
                 </div>
               )}
@@ -959,6 +975,7 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
         </p>
       </footer>
 
+      </div>
     </div>
   );
 }

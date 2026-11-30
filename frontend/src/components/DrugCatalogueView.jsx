@@ -936,18 +936,18 @@ export default function DrugCatalogueView() {
                         {/* Price */}
                         <td className={`${fs.tableTd} text-right whitespace-nowrap`}>
                           {isMissing ? (
-                            <span className={`${fs.price} text-slate-600`}>{item.excelData.price.toFixed(2)}</span>
+                            <span className={`${fs.price} text-slate-600`}>{Number(item.excelData?.price || 0).toFixed(2)}</span>
                           ) : item.flags.priceMatch ? (
                             <span className={`${fs.price} text-emerald-700`}>
-                              {item.excelData.price.toFixed(2)}
+                              {Number(item.excelData?.price || 0).toFixed(2)}
                             </span>
                           ) : (
                             <div>
                               <div className={`text-amber-800 bg-amber-50 rounded-lg border border-amber-200 inline-block ${fs.badge}`}>
-                                Drug Catalogue: {item.excelData.price.toFixed(2)}
+                                Drug Catalogue: {Number(item.excelData?.price || 0).toFixed(2)}
                               </div>
                               <div className={`${fs.subText} mt-1`}>
-                                JHCIS: {item.dbData?.price.toFixed(2)}
+                                JHCIS: {item.dbData?.price !== undefined && item.dbData?.price !== null ? Number(item.dbData.price).toFixed(2) : '-'}
                               </div>
                             </div>
                           )}
@@ -1180,7 +1180,7 @@ export default function DrugCatalogueView() {
 
                       {/* Price */}
                       <td className={`${fs.tableTd} text-right whitespace-nowrap font-mono font-bold text-slate-900 ${fs.price}`}>
-                        {h.price.toFixed(2)} บาท
+                        {Number(h.price || 0).toFixed(2)} บาท
                       </td>
 
                       {/* Matched in JHCIS */}

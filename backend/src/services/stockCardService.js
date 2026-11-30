@@ -294,16 +294,34 @@ function fefoRemainingLots(lotPool, totalOut, outByLot) {
 
   let out = Number(totalOut) || 0;
 
-  // 1) ตัดตาม lot ที่ระบุมา (รองรับหลายบรรทัดที่มีเลข lot เดียวกัน)
-  Object.keys(outByLot || {}).forEach(lot => {
-    let q = Number(outByLot[lot]) || 0;
+  // 1) ตัดตาม lot ที่ระบุมา (รองรับคีย์ "lotno__dateexpire" และหลายบรรทัดที่มีเลข lot เดียวกัน)
+  Object.keys(outByLot || {}).forEach(rawKey => {
+    let q = Number(outByLot[rawKey]) || 0;
+    const hasSep = rawKey.includes('__');
+    const [lot, exp] = hasSep ? rawKey.split('__') : [rawKey, null];
     for (const target of lots) {
       if (q <= 0) break;
-      if (target.lotno === lot && target.remaining > 0) {
+      const targetExp = target.dateexpire || '';
+      const matched = hasSep
+        ? (target.lotno === lot && targetExp === (exp || ''))
+        : (target.lotno === lot);
+      if (matched && target.remaining > 0) {
         const cut = Math.min(target.remaining, q);
         target.remaining -= cut;
         q -= cut;
         out -= cut;
+      }
+    }
+    // Fallback หากระบุวันหมดอายุแล้วไม่พอ ให้หักจาก lot เดียวกัน
+    if (q > 0 && hasSep) {
+      for (const target of lots) {
+        if (q <= 0) break;
+        if (target.lotno === lot && target.remaining > 0) {
+          const cut = Math.min(target.remaining, q);
+          target.remaining -= cut;
+          q -= cut;
+          out -= cut;
+        }
       }
     }
   });
@@ -569,7 +587,8 @@ async function getDrugStockSummary(filters = {}) {
     const mainStoreOutByLot = { ...outByLot };
     substockTransfers.forEach(t => {
       if (t.lotno) {
-        mainStoreOutByLot[t.lotno] = (mainStoreOutByLot[t.lotno] || 0) + t.amount;
+        const key = t.dateexpire ? `${t.lotno}__${t.dateexpire}` : t.lotno;
+        mainStoreOutByLot[key] = (mainStoreOutByLot[key] || 0) + t.amount;
       }
     });
     const mainStoreLots = consolidateLots(
@@ -1152,7 +1171,10 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
 
   const mainStoreOutByLot = { ...adjOutByLot };
   substockTransfers.forEach(t => {
-    if (t.lotno) mainStoreOutByLot[t.lotno] = (mainStoreOutByLot[t.lotno] || 0) + t.amount;
+    if (t.lotno) {
+      const key = t.dateexpire ? `${t.lotno}__${t.dateexpire}` : t.lotno;
+      mainStoreOutByLot[key] = (mainStoreOutByLot[key] || 0) + t.amount;
+    }
   });
 
   const mainStoreLotsSummary = consolidateLots(

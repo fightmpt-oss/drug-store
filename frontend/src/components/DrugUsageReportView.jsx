@@ -78,8 +78,8 @@ export default function DrugUsageReportView({ dbConfig }) {
           `"${item.drugname}"`,
           item.units,
           item.drugunit,
-          item.cost.toFixed(2),
-          item.sell.toFixed(2)
+          Number(item.cost || 0).toFixed(2),
+          Number(item.sell || 0).toFixed(2)
         ]);
       });
     };

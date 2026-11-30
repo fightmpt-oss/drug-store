@@ -26,6 +26,13 @@ export default function App() {
   const [substockDrugCode, setSubstockDrugCode] = useState(null);
   const [safetyAlertCount, setSafetyAlertCount] = useState(0);
   const [exitMobileDirectMode, setExitMobileDirectMode] = useState(false);
+  const [mobileSessionReady, setMobileSessionReady] = useState(() => {
+    try {
+      return Boolean(typeof window !== 'undefined' && localStorage.getItem('jhcis_token'));
+    } catch (e) {
+      return false;
+    }
+  });
 
   // ตรวจจับว่าเปิดมาด้วยการสแกน QR Code ประจำตัวยาโดยตรงหรือไม่ (/m/:drugcode หรือ ?scan=:drugcode)
   const directScanDrugCode = (() => {
@@ -118,7 +125,11 @@ export default function App() {
             localStorage.setItem('jhcis_token', data.token);
             setUser(data.user);
           }
-        } catch (e) {}
+        } catch (e) {} finally {
+          setMobileSessionReady(true);
+        }
+      } else {
+        setMobileSessionReady(true);
       }
 
       // สถานะสาธารณะก่อน login (/api/health ไม่ต้องยืนยันตัวตน — ไม่เปิดเผยข้อมูลละเอียดอ่อนไหว)
@@ -247,6 +258,16 @@ export default function App() {
 
   // ===== 1. Dedicated Mobile Kiosk Mode: แสดงเฉพาะหน้าจอสแกนเบิกยาคลังใน ไม่แสดงเมนูอื่นใด =====
   if (isMobileMode && !exitMobileDirectMode) {
+    if (!mobileSessionReady) {
+      return (
+        <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-6 shadow-sm text-center space-y-2 border border-slate-200">
+            <div className="w-7 h-7 border-3 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+            <div className="text-xs sm:text-sm font-bold text-slate-700">กำลังเตรียมหน้าสแกนเบิกยาคลังใน...</div>
+          </div>
+        </div>
+      );
+    }
     return (
       <MobileSubstockView
         initialDrugCode={directScanDrugCode || substockDrugCode}
@@ -399,7 +420,7 @@ export default function App() {
           drugcode={activeStockCardCode}
           initialDateRange={stockCardDateRange}
           onClose={handleCloseStockCard}
-          onOpenSubstock={handleOpenSubstockQr}
+          onOpenSubstockQr={handleOpenSubstockQr}
         />
       )}
 

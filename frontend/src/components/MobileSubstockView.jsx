@@ -387,7 +387,10 @@ export default function MobileSubstockView({ initialDrugCode }) {
     e.target.value = '';
   };
 
-  const currentSelectedLotObj = drugInfo?.mainStoreLots?.find(l => l.lotno === selectedLot);
+  const normalizeExpVal = (e) => (e && e !== 'ไม่ระบุ' ? String(e).trim() : '');
+  const currentSelectedLotObj = drugInfo?.mainStoreLots?.find(
+    l => l.lotno === selectedLot && normalizeExpVal(l.dateexpire) === normalizeExpVal(selectedExp)
+  ) || drugInfo?.mainStoreLots?.find(l => l.lotno === selectedLot);
 
   return (
     <div className="h-[100dvh] max-h-[100dvh] w-full bg-slate-100 flex flex-col justify-between text-slate-900 overflow-hidden select-none font-['Noto_Sans_Thai',sans-serif] noto-sans-thai">
@@ -673,21 +676,27 @@ export default function MobileSubstockView({ initialDrugCode }) {
                   </div>
                 ) : (
                   <select
-                    value={selectedLot}
+                    value={`${selectedLot}__${normalizeExpVal(selectedExp)}`}
                     onChange={(e) => {
-                      const lot = drugInfo.mainStoreLots.find(l => l.lotno === e.target.value);
+                      const [lotVal, expVal] = e.target.value.split('__');
+                      const lot = drugInfo.mainStoreLots.find(
+                        l => l.lotno === lotVal && normalizeExpVal(l.dateexpire) === (expVal || '')
+                      ) || drugInfo.mainStoreLots.find(l => l.lotno === lotVal);
                       if (lot) {
                         setSelectedLot(lot.lotno || 'N/A');
-                        setSelectedExp(lot.dateexpire && lot.dateexpire !== 'ไม่ระบุ' ? lot.dateexpire : '');
+                        setSelectedExp(normalizeExpVal(lot.dateexpire));
                       }
                     }}
                     className="w-full py-2 px-3 bg-slate-50 border border-emerald-300 rounded-xl text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   >
-                    {drugInfo.mainStoreLots.map((l, i) => (
-                      <option key={i} value={l.lotno}>
-                        Lot {l.lotno} (เหลือ {Number(l.remaining || 0).toLocaleString()} {mainUnit} - exp: {l.dateexpire || 'ไม่ระบุ'})
-                      </option>
-                    ))}
+                    {drugInfo.mainStoreLots.map((l, i) => {
+                      const expNorm = normalizeExpVal(l.dateexpire);
+                      return (
+                        <option key={`${l.lotno}_${expNorm}_${i}`} value={`${l.lotno}__${expNorm}`}>
+                          Lot {l.lotno} (เหลือ {Number(l.remaining || 0).toLocaleString()} {mainUnit} - exp: {l.dateexpire || 'ไม่ระบุ'})
+                        </option>
+                      );
+                    })}
                   </select>
                 )}
               </div>

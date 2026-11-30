@@ -401,13 +401,16 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
         setDrugInfo(res.data);
         setWithdrawAmount('');
         // อัปเดต Lot อัตโนมัติหาก Lot เดิมหมด
+        const normExp = (x) => (x && x !== 'ไม่ระบุ' ? String(x).trim() : '');
         const lots = res.data?.mainStoreLots || [];
-        const stillHasSelected = lots.find(l => l.lotno === selectedLot && Number(l.remaining) > 0);
+        const stillHasSelected = lots.find(
+          l => l.lotno === selectedLot && normExp(l.dateexpire) === normExp(selectedExp) && Number(l.remaining) > 0
+        );
         if (!stillHasSelected) {
           const nextLot = lots.find(l => Number(l.remaining) > 0) || lots[0];
           if (nextLot) {
             setSelectedLot(nextLot.lotno || 'N/A');
-            setSelectedExp(nextLot.dateexpire && nextLot.dateexpire !== 'ไม่ระบุ' ? nextLot.dateexpire : '');
+            setSelectedExp(normExp(nextLot.dateexpire));
           }
         }
         loadTransferHistory();
@@ -474,10 +477,13 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     );
   }, [transfers, historySearch]);
 
+  const normalizeExp = (exp) => (exp && exp !== 'ไม่ระบุ' ? String(exp).trim() : '');
   const currentSelectedLotObj = useMemo(() => {
     if (!drugInfo?.mainStoreLots) return null;
-    return drugInfo.mainStoreLots.find(l => l.lotno === selectedLot) || null;
-  }, [drugInfo, selectedLot]);
+    return drugInfo.mainStoreLots.find(
+      l => l.lotno === selectedLot && normalizeExp(l.dateexpire) === normalizeExp(selectedExp)
+    ) || drugInfo.mainStoreLots.find(l => l.lotno === selectedLot) || null;
+  }, [drugInfo, selectedLot, selectedExp]);
 
   return (
     <div className="w-full px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5">
@@ -955,7 +961,8 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                         {drugInfo.mainStoreLots.map((lot, idx) => {
                           const rem = Number(lot.remaining) || 0;
-                          const isSelected = selectedLot === lot.lotno;
+                          const lotExpNorm = normalizeExp(lot.dateexpire);
+                          const isSelected = selectedLot === lot.lotno && normalizeExp(selectedExp) === lotExpNorm;
                           const isFirstAvailable = rem > 0 && drugInfo.mainStoreLots.findIndex(l => Number(l.remaining) > 0) === idx;
 
                           return (
@@ -1032,7 +1039,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                         <h3 className="text-sm sm:text-base font-extrabold text-slate-900">
                           บันทึกเบิกยาออกวางหน้าเคาน์เตอร์
                         </h3>
-                        <p className="text-[11px] text-slate-500">หักออกจากคลังยาใน $\rightarrow$ เติมเข้าจุดจ่ายยาเคาน์เตอร์</p>
+                        <p className="text-[11px] text-slate-500">หักออกจากคลังยาใน &rarr; เติมเข้าจุดจ่ายยาเคาน์เตอร์</p>
                       </div>
                     </div>
                   </div>

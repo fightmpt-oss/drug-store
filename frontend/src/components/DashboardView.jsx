@@ -1596,8 +1596,8 @@ export default function DashboardView({
                         ) : null}
                         
                         <div className={`flex flex-wrap items-center ${currentDensity.nameMeta} text-slate-400 mt-1`}>
-                          {item.costprice > 0 && <span>ทุน: {item.costprice.toFixed(2)}</span>}
-                          {item.sellprice > 0 && <span>• ขาย: {item.sellprice.toFixed(2)}</span>}
+                          {Number(item.costprice) > 0 && <span>ทุน: {Number(item.costprice).toFixed(2)}</span>}
+                          {Number(item.sellprice) > 0 && <span>• ขาย: {Number(item.sellprice).toFixed(2)}</span>}
                           {item.unitpacking && <span>• บรรจุ: {item.unitpacking}</span>}
                           {item.chargeopdname && (
                             <span className="bg-slate-100 text-slate-600 px-1 py-0.2 rounded text-[8.5px]">

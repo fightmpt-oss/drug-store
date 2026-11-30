@@ -477,6 +477,26 @@ async function run() {
     Boolean(item0002Post) && item0002Post.mainStoreBalance === 500 && item0002Post.dispensedBeforeTransfer === 200 && item0002Post.dispensedFromCounter === 900 && item0002Post.counterBalance === -400,
     `main=${item0002Post?.mainStoreBalance}, counter=${item0002Post?.counterBalance}, before=${item0002Post?.dispensedBeforeTransfer}, fromCounter=${item0002Post?.dispensedFromCounter}`);
 
+  // ---------- 12.8b Duplicate Lot Number with Different Expiry Dates ----------
+  await api('POST', '/api/stock/initial-count', {
+    drugcode: '0003', drugname: 'Same-Lot Multi-Exp Test Drug',
+    lots: [
+      { lotno: 'DUP-01', dateexpire: '2027-06-30', amount: 100, costprice: 1 },
+      { lotno: 'DUP-01', dateexpire: '2027-07-31', amount: 100, costprice: 1 }
+    ],
+    countDate: '2026-10-01', countedBy: 'tester'
+  }, STAFF_TOKEN);
+  const subDup = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0003', drugname: 'Same-Lot Multi-Exp Test Drug',
+    lotno: 'DUP-01', dateexpire: '2027-07-31', amount: 40, date: '2026-10-05', note: 'เลือกเบิก Exp หลัง'
+  }, STAFF_TOKEN);
+  const dupLots = subDup.data?.data?.mainStoreLots || [];
+  const lotJun = dupLots.find(l => l.dateexpire === '2027-06-30');
+  const lotJul = dupLots.find(l => l.dateexpire === '2027-07-31');
+  log('DUPLICATE LOT EXPIRY: เลือกเบิก DUP-01 (2027-07-31) 40 หน่วย ตัดถูกวันหมดอายุ (มิ.ย. เหลือ 100, ก.ค. เหลือ 60)',
+    subDup.status === 200 && lotJun?.remaining === 100 && lotJul?.remaining === 60,
+    `jun=${lotJun?.remaining}, jul=${lotJul?.remaining}`);
+
   // ---------- 12.9 Fiscal Year Management & Carry-Forward Rollover (30 ก.ย. -> 1 ต.ค.) ----------
   // ตั้งยอดนับ 0002 ต้นปีงบ 2570 (2026-10-01) = 1000, บวกใบรับ +200 (today=2026-11-25), เบิกคลังใน 2026-10-15 = -300 -> คงเหลือ 30 ก.ย. 2570 = 900
   await api('POST', '/api/stock/initial-count', {
