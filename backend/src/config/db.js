@@ -27,6 +27,9 @@ const defaultConfig = {
   pcuname: '',          // ชื่อสถานบริการ (แสดงบนรายงาน)
   pcuAddress: '',       // ที่อยู่ (ตำบล/อำเภอ/จังหวัด)
   motherHospital: '',   // ชื่อ รพ.แม่ข่าย (default ผู้ส่งมอบยา)
+  autoUpdateOnLaunch: true,
+  autoCheckUpdates: true,
+  updateRepo: 'fightmpt-oss/drug-store',
   allowedOrigins: ['http://localhost:5050', 'http://localhost:3000', 'http://127.0.0.1:5050', 'http://127.0.0.1:3000']
 };
 

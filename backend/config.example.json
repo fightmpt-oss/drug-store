@@ -15,6 +15,9 @@
   "pcuname": "โรงพยาบาลส่งเสริมสุขภาพตำบล (รพ.สต.)",
   "pcuAddress": "ที่อยู่หน่วยบริการ",
   "motherHospital": "โรงพยาบาลแม่ข่าย",
+  "autoUpdateOnLaunch": true,
+  "autoCheckUpdates": true,
+  "updateRepo": "fightmpt-oss/drug-store",
   "allowedOrigins": [
     "http://localhost:5050",
     "http://localhost:3000",

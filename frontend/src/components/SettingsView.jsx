@@ -19,11 +19,12 @@ import {
   RotateCcw,
   HardDrive,
   Layers,
-  FileSpreadsheet
+  FileSpreadsheet,
+  ExternalLink
 } from 'lucide-react';
 import { api } from '../services/api';
 
-export default function SettingsView({ onConfigUpdated, onRequireRelogin }) {
+export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }) {
   const [config, setConfig] = useState({
     host: 'localhost',
     port: 3333,
@@ -38,6 +39,9 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin }) {
     pcuAddress: '',
     motherHospital: '',
     receiptSource: 'local',
+    autoUpdateOnLaunch: true,
+    autoCheckUpdates: true,
+    updateRepo: 'fightmpt-oss/drug-store',
     schema: null
   });
 
@@ -53,10 +57,131 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin }) {
   const [backupFilter, setBackupFilter] = useState('all');
   const [backupNotice, setBackupNotice] = useState(null);
 
+  // State สำหรับระบบอัปเดตอัตโนมัติ (GitHub Releases Auto-Update)
+  const [updateState, setUpdateState] = useState(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
+  const [restartingOverlay, setRestartingOverlay] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState(null);
+
   useEffect(() => {
     loadSettings();
     loadBackups();
+    loadUpdateStatus();
   }, []);
+
+  const loadUpdateStatus = async () => {
+    try {
+      const res = await api.getUpdateStatus();
+      if (res && res.currentVersion) {
+        setUpdateState(res);
+      }
+    } catch (e) {
+      console.error('loadUpdateStatus error:', e);
+    }
+  };
+
+  const handleCheckUpdateNow = async () => {
+    try {
+      setCheckingUpdate(true);
+      setUpdateMsg(null);
+      const res = await api.checkForUpdates();
+      setUpdateState(res);
+      if (res?.hasUpdate) {
+        setUpdateMsg({ type: 'info', message: `พบเวอร์ชันใหม่ v${res.latestVersion} พร้อมติดตั้ง (ข้อมูลคลังยาเดิมจะไม่ถูกเขียนทับ)` });
+      } else if (res?.noReleaseYet) {
+        setUpdateMsg({ type: 'info', message: `ยังไม่มี Release เผยแพร่บน GitHub (ปัจจุบันใช้งาน v${res.currentVersion})` });
+      } else if (res?.offline) {
+        setUpdateMsg({ type: 'warning', message: res.checkError || 'ไม่สามารถเชื่อมต่อ GitHub ได้ (ตรวจสอบการเชื่อมต่ออินเทอร์เน็ต)' });
+      } else if (res?.success) {
+        setUpdateMsg({ type: 'success', message: `ระบบเป็นเวอร์ชันล่าสุดแล้ว (v${res.currentVersion})` });
+      }
+    } catch (err) {
+      setUpdateMsg({ type: 'warning', message: err.message || 'ตรวจสอบอัปเดตไม่สำเร็จ' });
+    } finally {
+      setCheckingUpdate(false);
+    }
+  };
+
+  const handleToggleAutoUpdatePref = async (field, nextVal) => {
+    const nextCfg = { ...config, [field]: nextVal };
+    setConfig(nextCfg);
+    try {
+      const res = await api.saveSettings({ [field]: nextVal });
+      if (res && res.success) {
+        setUpdateMsg({ type: 'success', message: 'บันทึกการตั้งค่า Auto-Update เรียบร้อยแล้ว' });
+      } else {
+        setConfig(prev => ({ ...prev, [field]: !nextVal }));
+        setUpdateMsg({ type: 'warning', message: res?.message || 'ไม่สามารถบันทึกการตั้งค่าได้' });
+      }
+    } catch (err) {
+      setConfig(prev => ({ ...prev, [field]: !nextVal }));
+      setUpdateMsg({ type: 'warning', message: err.message });
+    }
+  };
+
+  const waitForServerRestart = () => {
+    setRestartingOverlay(true);
+    let attempts = 0;
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.status === 'ok') {
+            window.location.reload();
+            return;
+          }
+        }
+      } catch (e) {}
+      if (attempts < 24) {
+        setTimeout(poll, 1500);
+      } else {
+        setRestartingOverlay(false);
+        setUpdateMsg({
+          type: 'warning',
+          message: 'รีสตาร์ทเซิร์ฟเวอร์ใช้เวลานานกว่าปกติ กรุณารอสักครู่แล้วกดรีเฟรชหน้าเว็บ (F5) หรือเปิดจากไอคอน Desktop ใหม่'
+        });
+      }
+    };
+    setTimeout(poll, 1800);
+  };
+
+  const handleApplyUpdate = async () => {
+    const targetVer = updateState?.latestVersion || 'ใหม่';
+    const ok = window.confirm(
+      `ยืนยันอัปเดตระบบเป็นเวอร์ชัน v${targetVer} ใช่หรือไม่?\n\n` +
+      `• ระบบจะสำรองข้อมูล (Full Snapshot) ลงโฟลเดอร์ backup/ อัตโนมัติก่อนอัปเดต\n` +
+      `• ไฟล์ config.json, mappings.json, ยอดยกมา, ใบรับยา และประวัติเบิกของหน่วยบริการจะไม่ถูกเขียนทับ\n` +
+      `• หลังอัปเดตเสร็จ เซิร์ฟเวอร์จะรีสตาร์ทตัวเองอัตโนมัติ (ใช้เวลา ~3-5 วินาที)`
+    );
+    if (!ok) return;
+
+    try {
+      setApplyingUpdate(true);
+      setUpdateMsg(null);
+      const res = await api.applySystemUpdate();
+      if (res && res.success && res.restarting) {
+        waitForServerRestart();
+      } else if (res && res.requiresFullInstaller) {
+        setUpdateMsg({
+          type: 'warning',
+          message: res.message || 'เวอร์ชันนี้มีการเพิ่มไลบรารีใหม่ กรุณาดาวน์โหลดตัวติดตั้ง Setup_JHCIS_DrugStore.exe',
+          exeUrl: res.exeUrl || updateState?.release?.exeUrl || null
+        });
+      } else if (res && res.success && res.alreadyLatest) {
+        setUpdateMsg({ type: 'success', message: res.message });
+        await loadUpdateStatus();
+      } else {
+        setUpdateMsg({ type: 'warning', message: res?.message || 'ไม่สามารถอัปเดตได้' });
+      }
+    } catch (err) {
+      setUpdateMsg({ type: 'warning', message: err.message || 'เกิดข้อผิดพลาดระหว่างอัปเดต' });
+    } finally {
+      setApplyingUpdate(false);
+    }
+  };
 
   const loadBackups = async () => {
     try {
@@ -526,6 +651,197 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin }) {
         </div>
 
       </form>
+
+      {/* ------------------------------------------------------------- */}
+      {/* ระบบอัปเดตอัตโนมัติผ่าน GitHub Releases (GitHub Auto-Update) */}
+      {/* ------------------------------------------------------------- */}
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-indigo-50/60 via-sky-50/40 to-white">
+          <div className="flex items-center space-x-3">
+            <div className="p-2.5 bg-indigo-600 text-white rounded-xl shadow-xs">
+              <RefreshCw className={`w-5 h-5 ${checkingUpdate || applyingUpdate ? 'animate-spin' : ''}`} />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-800 flex flex-wrap items-center gap-2">
+                <span>อัปเดตระบบอัตโนมัติผ่าน GitHub (Auto-Update)</span>
+                <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200 font-mono">
+                  v{updateState?.currentVersion || config.version || '1.1.0'}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                ทุก รพ.สต. / หน่วยบริการที่เชื่อมต่ออินเทอร์เน็ตสามารถอัปเดตจาก GitHub <code className="bg-slate-100 px-1.5 py-0.5 rounded text-indigo-700 font-mono font-semibold">{updateState?.updateRepo || config.updateRepo || 'fightmpt-oss/drug-store'}</code> ได้โดยไม่ต้องลง Git และไม่ทับข้อมูลคลังยาเดิม
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleCheckUpdateNow}
+            disabled={checkingUpdate || applyingUpdate}
+            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? 'animate-spin' : ''}`} />
+            <span>{checkingUpdate ? 'กำลังตรวจสอบ...' : 'ตรวจสอบเวอร์ชันใหม่'}</span>
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          {/* สวิตช์ตั้งค่า Auto-Update */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <label className="flex items-start space-x-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.autoUpdateOnLaunch !== false}
+                onChange={(e) => handleToggleAutoUpdatePref('autoUpdateOnLaunch', e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <div>
+                <div className="font-bold text-slate-800">อัปเดตอัตโนมัติเมื่อเปิดผ่านไอคอน Desktop</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  เช็กและติดตั้งอัปเดตทันทีก่อนเปิดโปรแกรม (ข้ามเงียบอัตโนมัติภายใน ~3 วิ หากไม่มีเน็ต)
+                </div>
+              </div>
+            </label>
+
+            <label className="flex items-start space-x-2.5 p-3 rounded-xl border border-slate-200 bg-slate-50/70 hover:bg-slate-50 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.autoCheckUpdates !== false}
+                onChange={(e) => handleToggleAutoUpdatePref('autoCheckUpdates', e.target.checked)}
+                className="mt-0.5 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
+              />
+              <div>
+                <div className="font-bold text-slate-800">ตรวจเวอร์ชันใหม่อัตโนมัติสำหรับเครื่อง Server</div>
+                <div className="text-[11px] text-slate-500 mt-0.5">
+                  เครื่อง Server ที่เปิดทิ้งไว้จะเช็กอัปเดตในเบื้องหลังและแจ้งแถบด้านบนเมื่อมีเวอร์ชันใหม่
+                </div>
+              </div>
+            </label>
+          </div>
+
+          {/* ข้อความแจ้งผล */}
+          {updateMsg && (
+            <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
+              updateMsg.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : updateMsg.type === 'info'
+                  ? 'bg-indigo-50 border-indigo-200 text-indigo-900'
+                  : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}>
+              <div className="flex items-center space-x-2">
+                {updateMsg.type === 'success' ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                ) : (
+                  <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                )}
+                <span className="font-medium">{updateMsg.message}</span>
+              </div>
+              {updateMsg.exeUrl && (
+                <a
+                  href={updateMsg.exeUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center space-x-1 px-3 py-1 bg-indigo-600 text-white rounded-lg font-bold text-[11px] hover:bg-indigo-700"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>ดาวน์โหลดตัวติดตั้งเต็ม (.exe)</span>
+                </a>
+              )}
+            </div>
+          )}
+
+          {/* การ์ดแสดงผลเวอร์ชันล่าสุด */}
+          {updateState?.hasUpdate ? (
+            <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <div className="font-bold text-sm text-indigo-950 flex items-center space-x-2">
+                    <Sparkles className="w-4 h-4 text-indigo-600" />
+                    <span>มีเวอร์ชันใหม่พร้อมอัปเดต: v{updateState.latestVersion}</span>
+                  </div>
+                  <div className="text-[11px] text-slate-600 mt-0.5">
+                    เผยแพร่เมื่อ: {updateState.release?.publishedAt ? formatDateTime(updateState.release.publishedAt) : '-'}
+                    {updateState.release?.zipSize ? ` • ขนาดแพ็กอัปเดต ${formatBytes(updateState.release.zipSize)}` : ''}
+                  </div>
+                </div>
+
+                {updateState.release?.htmlUrl && (
+                  <a
+                    href={updateState.release.htmlUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center space-x-1 text-indigo-700 hover:text-indigo-900 font-semibold text-[11px] underline"
+                  >
+                    <span>ดูรายละเอียดบน GitHub</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+
+              {updateState.release?.body && (
+                <pre className="bg-white/90 border border-indigo-100 rounded-lg p-3 text-[11px] text-slate-700 whitespace-pre-wrap font-sans max-h-40 overflow-y-auto">
+                  {updateState.release.body}
+                </pre>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <span className="text-[11px] text-emerald-700 font-medium">
+                  🛡️ สำรองข้อมูลทั้งระบบอัตโนมัติก่อนอัปเดต • รักษา config.json, mappings.json และ localdb ครบ 100%
+                </span>
+
+                {(user?.role === 'admin' || updateState?.isAdmin) ? (
+                  <button
+                    type="button"
+                    onClick={handleApplyUpdate}
+                    disabled={applyingUpdate || restartingOverlay}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
+                  >
+                    <Download className="w-4 h-4" />
+                    <span>
+                      {applyingUpdate
+                        ? 'กำลังดาวน์โหลดและติดตั้ง...'
+                        : `อัปเดตและรีสตาร์ทระบบทันที (v${updateState.latestVersion})`}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-[11px] text-amber-800 bg-amber-100 px-2.5 py-1 rounded-lg font-semibold">
+                    * กรุณาเข้าสู่ระบบด้วยบัญชี Admin เพื่อกดอัปเดตและรีสตาร์ทเซิร์ฟเวอร์
+                  </span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 bg-slate-50 px-3.5 py-2.5 rounded-xl border border-slate-200">
+              <div className="flex items-center space-x-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  {updateState?.noReleaseYet
+                    ? `พร้อมรับอัปเดตผ่าน GitHub Releases แล้ว (ยังไม่มี Release ที่ tag ไว้บน GitHub — ปัจจุบัน v${updateState.currentVersion})`
+                    : updateState?.offline
+                      ? `เวอร์ชันปัจจุบัน v${updateState?.currentVersion || '1.1.0'} (ไม่สามารถเช็ก GitHub ได้ในขณะนี้ — ทำงานออฟไลน์ได้ตามปกติ)`
+                      : `ระบบเป็นเวอร์ชันล่าสุดแล้ว (v${updateState?.currentVersion || '1.1.0'})`}
+                </span>
+              </div>
+              {updateState?.lastCheckedAt && (
+                <span className="text-slate-400">ตรวจล่าสุด: {formatDateTime(updateState.lastCheckedAt)}</span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Overlay แสดงสถานะขณะกำลังรีสตาร์ทหลังอัปเดต */}
+      {restartingOverlay && (
+        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-xl border border-slate-200 text-center space-y-3">
+            <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
+            <h3 className="text-base font-bold text-slate-900">กำลังรีสตาร์ทเซิร์ฟเวอร์เป็นเวอร์ชันใหม่...</h3>
+            <p className="text-xs text-slate-600">
+              กรุณารอสักครู่ (ประมาณ 3-5 วินาที) ระบบจะเปิดหน้าจอเวอร์ชันใหม่ให้อัตโนมัติเมื่อเซิร์ฟเวอร์พร้อมใช้งาน
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* ------------------------------------------------------------- */}
       {/* ระบบสำรองข้อมูลอัตโนมัติ (Auto-Backup & Multi-Unit Migration) */}

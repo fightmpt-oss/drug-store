@@ -577,5 +577,22 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload)
     });
+  },
+
+  // GitHub Auto-Update (ตรวจสอบและอัปเดตเวอร์ชันอัตโนมัติ)
+  async getUpdateStatus() {
+    return request('/settings/update/status');
+  },
+
+  async checkForUpdates() {
+    return request('/settings/update/check', {
+      method: 'POST'
+    });
+  },
+
+  async applySystemUpdate() {
+    return request('/settings/update/apply', {
+      method: 'POST'
+    });
   }
 };

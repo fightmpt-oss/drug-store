@@ -23,7 +23,7 @@ router.get('/', (req, res) => {
 // POST /api/settings/save
 // สิทธิ์แบบแยกส่วน: "ข้อมูลหน่วยบริการ" (ชื่อ/ที่อยู่/รพ.แม่ข่าย/PCU/แหล่งรับเข้า) — เจ้าหน้าที่ทุกคนบันทึกได้
 // การเชื่อมต่อฐานข้อมูล/โหมดระบบ/รายชื่อ admin — admin เท่านั้น
-const SENSITIVE_KEYS = ['host', 'port', 'user', 'password', 'database', 'charset', 'mode', 'autoFallbackToDemo', 'admins', 'allowedOrigins'];
+const SENSITIVE_KEYS = ['host', 'port', 'user', 'password', 'database', 'charset', 'mode', 'autoFallbackToDemo', 'admins', 'allowedOrigins', 'updateRepo'];
 
 router.post('/save', async (req, res) => {
   try {
@@ -50,8 +50,17 @@ router.post('/save', async (req, res) => {
     const {
       host, port, user, password, database, charset, mode,
       autoFallbackToDemo, admins, pcucode, pcuname, pcuAddress,
-      motherHospital, allowedOrigins, receiptSource
+      motherHospital, allowedOrigins, receiptSource,
+      autoUpdateOnLaunch, autoCheckUpdates, updateRepo
     } = body;
+
+    const cleanRepo = updateRepo !== undefined ? String(updateRepo).trim() : current.updateRepo;
+    if (updateRepo !== undefined && cleanRepo && !/^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/.test(cleanRepo)) {
+      return res.status(400).json({
+        success: false,
+        message: 'รูปแบบ GitHub Repository ไม่ถูกต้อง (ตัวอย่าง: fightmpt-oss/drug-store)'
+      });
+    }
 
     const updated = await saveConfig({
       host: host || current.host,
@@ -68,7 +77,10 @@ router.post('/save', async (req, res) => {
       pcuAddress: pcuAddress !== undefined ? String(pcuAddress).trim() : current.pcuAddress,
       motherHospital: motherHospital !== undefined ? String(motherHospital).trim() : current.motherHospital,
       allowedOrigins: Array.isArray(allowedOrigins) ? allowedOrigins : current.allowedOrigins,
-      receiptSource: ['local', 'jhcis', 'both'].includes(receiptSource) ? receiptSource : (current.receiptSource || 'local')
+      receiptSource: ['local', 'jhcis', 'both'].includes(receiptSource) ? receiptSource : (current.receiptSource || 'local'),
+      autoUpdateOnLaunch: autoUpdateOnLaunch !== undefined ? Boolean(autoUpdateOnLaunch) : (current.autoUpdateOnLaunch !== false),
+      autoCheckUpdates: autoCheckUpdates !== undefined ? Boolean(autoCheckUpdates) : (current.autoCheckUpdates !== false),
+      updateRepo: cleanRepo || current.updateRepo || 'fightmpt-oss/drug-store'
     });
 
     const sanitized = { ...updated, password: updated.password ? '••••••••' : '' };
@@ -159,6 +171,84 @@ router.post('/backups/restore', requireAdmin, (req, res) => {
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// -------------------------------------------------------------------------
+// ระบบตรวจสอบและอัปเดตเวอร์ชันผ่าน GitHub Releases (Auto-Update)
+// -------------------------------------------------------------------------
+const updaterService = require('../services/updaterService');
+
+// GET /api/settings/update/status — ตรวจสอบสถานะเวอร์ชัน (ใช้ cache 15 นาที)
+router.get('/update/status', async (req, res) => {
+  try {
+    const cfg = getConfig();
+    const info = await updaterService.checkForUpdates({ force: false, timeoutMs: 4000 });
+    res.json({
+      ...info,
+      autoUpdateOnLaunch: cfg.autoUpdateOnLaunch !== false,
+      autoCheckUpdates: cfg.autoCheckUpdates !== false,
+      isAdmin: req.user?.role === 'admin'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/settings/update/check — กดตรวจเวอร์ชันใหม่ทันทีจาก GitHub
+router.post('/update/check', async (req, res) => {
+  try {
+    const cfg = getConfig();
+    const info = await updaterService.checkForUpdates({ force: true, timeoutMs: 8000 });
+    res.json({
+      ...info,
+      autoUpdateOnLaunch: cfg.autoUpdateOnLaunch !== false,
+      autoCheckUpdates: cfg.autoCheckUpdates !== false,
+      isAdmin: req.user?.role === 'admin'
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/settings/update/apply — ดาวน์โหลดแพ็กอัปเดตและรีสตาร์ทเซิร์ฟเวอร์อัตโนมัติ (Admin only)
+router.post('/update/apply', requireAdmin, async (req, res) => {
+  try {
+    const actor = req.user?.username || 'admin';
+    const result = await updaterService.downloadAndApplyLatest({ actor, mode: 'web' });
+
+    if (result.requiresFullInstaller) {
+      return res.json({
+        success: false,
+        ...result
+      });
+    }
+
+    if (!result.success) {
+      return res.status(result.offline ? 503 : 400).json(result);
+    }
+
+    if (result.alreadyLatest) {
+      return res.json(result);
+    }
+
+    const cfg = getConfig();
+    const port = Number(process.env.PORT) || Number(cfg.appPort) || 5050;
+    res.on('finish', () => {
+      setTimeout(() => {
+        updaterService.scheduleServerRestart(port);
+        process.exit(0);
+      }, 600);
+    });
+
+    return res.json({
+      success: true,
+      restarting: true,
+      ...result,
+      message: `อัปเดตเป็นเวอร์ชัน v${result.toVersion} สำเร็จแล้ว! กำลังรีสตาร์ทเซิร์ฟเวอร์อัตโนมัติ...`
+    });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
   }
 });
 

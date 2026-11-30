@@ -1,6 +1,6 @@
 {
   "name": "jhcis-drug-stock",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "ระบบบริหารคลังยา รพ.สต. นำเข้า Excel รับยา รพ. และ Drug Stock เชื่อมต่อ JHCIS",
   "main": "backend/src/server.js",
   "scripts": {
@@ -8,8 +8,10 @@
     "client": "npm --prefix frontend run dev",
     "dev": "concurrently -n \"SERVER,CLIENT\" -c \"cyan,magenta\" \"npm run server\" \"npm run client\"",
     "build": "npm --prefix frontend run build",
+    "build:update": "node scripts/create_release_bundle.js",
     "build:installer": "node scripts/create_installer_exe.js",
     "build:zip": "node scripts/create_portable_package.js",
+    "lint": "node scripts/lint_strict.js",
     "start": "node backend/src/server.js",
     "test": "node scripts/test_system.js"
   },

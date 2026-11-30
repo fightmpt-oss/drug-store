@@ -567,6 +567,100 @@ async function run() {
   const adjAfter = await api('GET', '/api/stock/adjustments?drugcode=0001', null, TOKEN);
   log('PERSISTENCE: รายการปรับปรุงอยู่ครบหลังรีสตาร์ท', (adjAfter.data.data || []).length === 1);
 
+  // ---------- 14. GITHUB AUTO-UPDATER (ป้องกันข้อมูล รพ.สต. + ตรวจ SHA-256 + สิทธิ์ Admin) ----------
+  const updater = require('../backend/src/services/updaterService');
+  const os = require('os');
+  const crypto = require('crypto');
+  const { execFileSync } = require('child_process');
+
+  // 14.1 Semver & Protected Paths
+  log('UPDATER: compareSemver เปรียบเทียบเวอร์ชันถูกต้อง',
+    updater.compareSemver('v1.2.0', '1.1.0') === 1 &&
+    updater.compareSemver('1.1.0', 'v1.1.0') === 0 &&
+    updater.compareSemver('1.0.9', '1.1.0') === -1
+  );
+  log('UPDATER: isProtectedPath ป้องกันไฟล์ข้อมูลหน่วยบริการและ path traversal',
+    updater.isProtectedPath('backend/config.json') === true &&
+    updater.isProtectedPath('backend/src/data/localdb/receipts.json') === true &&
+    updater.isProtectedPath('backend\\src\\data\\mappings.json') === true &&
+    updater.isProtectedPath('backup/full_snapshot_latest.json') === true &&
+    updater.isProtectedPath('../secret.txt') === true &&
+    updater.isProtectedPath('frontend/dist/index.html') === false &&
+    updater.isProtectedPath('backend/src/server.js') === false
+  );
+
+  // 14.2 End-to-End Temp-Dir Safe Zip Update Test (รวมการบล็อก SHA-256 ปลอม + ห้ามทับข้อมูลหน่วยบริการ)
+  const tmpAppRoot = path.join(os.tmpdir(), `drugstore_upd_test_${Date.now()}`);
+  const tmpStage = path.join(tmpAppRoot, '_stage');
+  const tmpZip = path.join(tmpAppRoot, 'test_update.zip');
+  try {
+    fs.mkdirSync(path.join(tmpAppRoot, 'backend', 'src', 'data', 'localdb'), { recursive: true });
+    fs.mkdirSync(path.join(tmpAppRoot, 'frontend', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(tmpAppRoot, 'package.json'), JSON.stringify({ version: '1.0.0', dependencies: { express: '^5.2.1' } }), 'utf8');
+    fs.writeFileSync(path.join(tmpAppRoot, 'backend', 'config.json'), '{"pcucode":"09999","host":"192.168.9.9"}', 'utf8');
+    fs.writeFileSync(path.join(tmpAppRoot, 'backend', 'src', 'data', 'localdb', 'receipts.json'), '[{"receiveno":"PCU-09999-KEEP"}]', 'utf8');
+    fs.writeFileSync(path.join(tmpAppRoot, 'backend', 'src', 'data', 'mappings.json'), '[{"hosdrugcode":"KEEP"}]', 'utf8');
+    fs.writeFileSync(path.join(tmpAppRoot, 'frontend', 'dist', 'index.html'), '<h1>OLD</h1>', 'utf8');
+
+    // สร้าง zip ที่มีทั้งไฟล์โค้ดใหม่ + พยายามแอบใส่ไฟล์ข้อมูลหน่วยบริการมาด้วย (ระบบต้องข้ามห้ามทับเด็ดขาด)
+    fs.mkdirSync(path.join(tmpStage, 'backend', 'src', 'data', 'localdb'), { recursive: true });
+    fs.mkdirSync(path.join(tmpStage, 'frontend', 'dist'), { recursive: true });
+    fs.writeFileSync(path.join(tmpStage, 'package.json'), JSON.stringify({ version: '1.2.0', dependencies: { express: '^5.2.1' } }), 'utf8');
+    fs.writeFileSync(path.join(tmpStage, 'update-manifest.json'), JSON.stringify({ version: '1.2.0', dependenciesHash: updater.getDependenciesHash(tmpAppRoot), includesNodeModules: false }), 'utf8');
+    fs.writeFileSync(path.join(tmpStage, 'frontend', 'dist', 'index.html'), '<h1>NEW-1.2.0</h1>', 'utf8');
+    fs.writeFileSync(path.join(tmpStage, 'backend', 'config.json'), '{"pcucode":"HACKED"}', 'utf8');
+    fs.writeFileSync(path.join(tmpStage, 'backend', 'src', 'data', 'localdb', 'receipts.json'), '[]', 'utf8');
+    fs.writeFileSync(path.join(tmpStage, 'backend', 'src', 'data', 'mappings.json'), '[]', 'utf8');
+
+    const esc = s => String(s).replace(/'/g, "''");
+    execFileSync(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-Command',
+        `Add-Type -AssemblyName System.IO.Compression.FileSystem; [System.IO.Compression.ZipFile]::CreateFromDirectory('${esc(tmpStage)}', '${esc(tmpZip)}')`],
+      { windowsHide: true, stdio: 'pipe' }
+    );
+    const validSha = crypto.createHash('sha256').update(fs.readFileSync(tmpZip)).digest('hex');
+
+    let badShaBlocked = false;
+    try {
+      await updater.applyUpdateFromZip({ zipPath: tmpZip, expectedSha256: '0'.repeat(64), rootDir: tmpAppRoot, skipBackup: true });
+    } catch (e) {
+      badShaBlocked = e.message.includes('SHA-256');
+    }
+    log('UPDATER: ปฏิเสธไฟล์แพ็กอัปเดตที่ SHA-256 ไม่ตรง', badShaBlocked);
+
+    const appliedRes = await updater.applyUpdateFromZip({ zipPath: tmpZip, expectedSha256: validSha, rootDir: tmpAppRoot, actor: 'tester', mode: 'test', skipBackup: true });
+    const newHtml = fs.readFileSync(path.join(tmpAppRoot, 'frontend', 'dist', 'index.html'), 'utf8');
+    const keptConfig = fs.readFileSync(path.join(tmpAppRoot, 'backend', 'config.json'), 'utf8');
+    const keptReceipts = fs.readFileSync(path.join(tmpAppRoot, 'backend', 'src', 'data', 'localdb', 'receipts.json'), 'utf8');
+    const keptMappings = fs.readFileSync(path.join(tmpAppRoot, 'backend', 'src', 'data', 'mappings.json'), 'utf8');
+
+    log('UPDATER: แตกไฟล์อัปเดตโค้ดเป็น v1.2.0 โดยไม่ทับ config.json, localdb, mappings.json',
+      appliedRes.success === true &&
+      updater.getCurrentVersion(tmpAppRoot) === '1.2.0' &&
+      newHtml === '<h1>NEW-1.2.0</h1>' &&
+      keptConfig.includes('09999') &&
+      keptReceipts.includes('PCU-09999-KEEP') &&
+      keptMappings.includes('KEEP'),
+      `ver=${updater.getCurrentVersion(tmpAppRoot)}, files=${appliedRes.filesUpdated}`
+    );
+  } finally {
+    try { fs.rmSync(tmpAppRoot, { recursive: true, force: true }); } catch (e) {}
+  }
+
+  // 14.3 API Endpoints & Admin Permission Check
+  const updStatusRes = await api('GET', '/api/settings/update/status', null, TOKEN);
+  log('UPDATER API: GET /api/settings/update/status ตอบเวอร์ชันปัจจุบัน 1.1.0',
+    updStatusRes.status === 200 && updStatusRes.data?.currentVersion === '1.1.0' && Boolean(updStatusRes.data?.updateRepo),
+    `ver=${updStatusRes.data?.currentVersion}, repo=${updStatusRes.data?.updateRepo}`
+  );
+
+  const staffApplyRes = await api('POST', '/api/settings/update/apply', {}, STAFF_TOKEN);
+  log('UPDATER API: staff เรียก /api/settings/update/apply → 403 (admin only)',
+    staffApplyRes.status === 403,
+    `status=${staffApplyRes.status}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

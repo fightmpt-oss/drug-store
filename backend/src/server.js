@@ -4,6 +4,7 @@ const { initPool, getConfig, getSchemaStatus, getMode } = require('./config/db')
 const { securityHeaders, rateLimit, corsRestrict } = require('./middleware/security');
 const { getLanAddresses } = require('./services/mobileTunnelService');
 const { initAllFolders, BACKUP_DIR, CATALOGUE_DIR } = require('./services/backupService');
+const { getCurrentVersion, checkForUpdates } = require('./services/updaterService');
 
 const authRouter = require('./routes/auth');
 const stockRouter = require('./routes/stock');
@@ -44,6 +45,7 @@ app.get('/api/health', (req, res) => {
   res.json({
     status: 'ok',
     system: 'JHCIS Drug Stock & Stock Card Engine',
+    version: getCurrentVersion(),
     port: PORT,
     mode: getMode(), // 'live' | 'live_unavailable' | 'demo'
     configuredMode: cfg.mode,
@@ -119,7 +121,20 @@ async function start() {
     console.log(` 💾 โฟลเดอร์สำรองข้อมูล (Backup): ${folderPaths.backupDir}`);
     console.log(` 📁 โฟลเดอร์ Drug Catalogue: ${folderPaths.catalogueDir}`);
     console.log(` 📡 โหมด: ${getMode()} | หน่วยบริการ: ${cfg.pcucode || 'ยังไม่ระบุ'} ${cfg.pcuname || ''}`);
+    console.log(` 📦 เวอร์ชัน: v${getCurrentVersion()} | GitHub Repo: ${cfg.updateRepo || 'fightmpt-oss/drug-store'}`);
     console.log(`=======================================================`);
+
+    // ตรวจสอบอัปเดตเวอร์ชันใหม่บน GitHub แบบเบื้องหลัง (เหมาะสำหรับเครื่อง Server ที่เปิดทิ้งไว้ 24 ชม.)
+    if (cfg.autoCheckUpdates !== false && process.env.NODE_ENV !== 'test') {
+      setTimeout(() => {
+        checkForUpdates({ force: false, timeoutMs: 4000 }).catch(() => {});
+      }, 15000).unref();
+      setInterval(() => {
+        if (getConfig().autoCheckUpdates !== false) {
+          checkForUpdates({ force: true, timeoutMs: 4000 }).catch(() => {});
+        }
+      }, 6 * 60 * 60 * 1000).unref();
+    }
   });
 
   // ถ้าพอร์ตถูกใช้อยู่แล้ว (เช่น เปิดระบบซ้ำ) — ถ้าเป็นระบบคลังยาเดิม ให้เปิดเบราว์เซอร์ไปหน้าเดิมแล้วจบ

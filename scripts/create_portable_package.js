@@ -99,6 +99,9 @@ const configTemplate = {
   pcuname: "",
   pcuAddress: "",
   motherHospital: "",
+  autoUpdateOnLaunch: true,
+  autoCheckUpdates: true,
+  updateRepo: "fightmpt-oss/drug-store",
   allowedOrigins: [
     "http://localhost:5050",
     "http://localhost:3000",
