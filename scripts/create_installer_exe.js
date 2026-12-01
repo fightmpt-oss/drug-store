@@ -379,12 +379,10 @@ if (fs.existsSync(OUTPUT_EXE)) {
   console.log('      🧪 Verifying SFX archive integrity (rar.exe t)...');
   execSync(`"${WINRAR_EXE}" t "${OUTPUT_EXE}"`, { stdio: 'inherit' });
 
-  fs.copyFileSync(OUTPUT_EXE, OUTPUT_EXE_THAI);
   const sizeMb = (fs.statSync(OUTPUT_EXE).size / (1024 * 1024)).toFixed(2);
   console.log('\n========================================================================');
   console.log(' ✅ SFX Installer Created Successfully!');
-  console.log(` 📁 File (EN): ${OUTPUT_EXE} (${sizeMb} MB)`);
-  console.log(` 📁 File (TH): ${OUTPUT_EXE_THAI} (${sizeMb} MB)`);
+  console.log(` 📁 Installer: ${OUTPUT_EXE} (${sizeMb} MB)`);
   console.log(' 🎯 Default Path: C:\\Drug Store');
   console.log(' 🔐 UAC Elevation: requireAdministrator (Auto-requests Admin for Firewall setup)');
   console.log(' 🔥 LAN Firewall: Auto-opens TCP 5050 + Removes Block rules + Allows node.exe');
