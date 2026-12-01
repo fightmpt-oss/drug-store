@@ -308,7 +308,7 @@ const installFinishVbsLines = [
   '                 vbYesNo + vbInformation, "ติดตั้งสำเร็จ (JHCIS Drug Stock)")',
   '',
   '    If ans = vbYes Then',
-  '        WshShell.Run """" & wscriptExe & """ //nologo """ & vbsPath & """", 0, False',
+  '        WshShell.Run """" & wscriptExe & """ //nologo """ & vbsPath & """ --skip-update", 0, False',
   '    End If',
   'End If'
 ];

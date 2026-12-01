@@ -84,9 +84,24 @@ app.use((req, res) => {
 });
 
 // เปิดเบราว์เซอร์ไปยังหน้าระบบ (ใช้เมื่อสั่งรันด้วย --open จาก 1-START.bat / shortcut)
+// ป้องกันการเปิดซ้ำ 2 แท็บติดกันด้วย debounce 8 วินาที
 const SHOULD_OPEN_BROWSER = process.argv.includes('--open');
 function openBrowser(url) {
   try {
+    const fs = require('fs');
+    const os = require('os');
+    const debounceFile = path.join(os.tmpdir(), 'jhcis_drugstore_last_open.txt');
+    const now = Date.now();
+    try {
+      if (fs.existsSync(debounceFile)) {
+        const prev = Number(fs.readFileSync(debounceFile, 'utf8').trim()) || 0;
+        if (now - prev < 8000) {
+          return;
+        }
+      }
+      fs.writeFileSync(debounceFile, String(now), 'utf8');
+    } catch (e) {}
+
     const { spawn } = require('child_process');
     if (process.platform === 'win32') {
       spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();

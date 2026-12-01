@@ -1,5 +1,6 @@
 // updater-cli.js — ตัวช่วยอัปเดตเมื่อเปิดจากไอคอน Desktop (--on-launch) และรีสตาร์ทเซิร์ฟเวอร์อัตโนมัติ (--restart-server)
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
@@ -55,6 +56,19 @@ async function handleOnLaunch() {
     updaterService.appendUpdateLog('SKIP (on-launch): dev git workspace (.git detected)');
     process.exit(0);
   }
+
+  const lockFile = path.join(os.tmpdir(), 'jhcis_drugstore_updater.lock');
+  try {
+    if (fs.existsSync(lockFile)) {
+      const stat = fs.statSync(lockFile);
+      if (Date.now() - stat.mtimeMs < 60000) {
+        updaterService.appendUpdateLog('SKIP (on-launch): another updater instance already running');
+        process.exit(0);
+      }
+    }
+    fs.writeFileSync(lockFile, String(process.pid), 'utf8');
+  } catch (e) {}
+
   try {
     const cfg = getConfig();
     if (cfg.autoUpdateOnLaunch === false) {
@@ -79,6 +93,8 @@ async function handleOnLaunch() {
     });
   } catch (err) {
     updaterService.appendUpdateLog(`WARNING (on-launch): ${err.message}`);
+  } finally {
+    try { if (fs.existsSync(lockFile)) fs.unlinkSync(lockFile); } catch (e) {}
   }
   process.exit(0);
 }
