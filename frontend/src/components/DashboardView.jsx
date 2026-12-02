@@ -248,6 +248,7 @@ export default function DashboardView({
 
   // Quick Count State for Single Drug Popup (Supports Multi-Lot)
   const [quickCountDrug, setQuickCountDrug] = useState(null);
+  const [quickCountDate, setQuickCountDate] = useState(() => currentFiscalYear().startDate);
   const [quickCountLots, setQuickCountLots] = useState([
     { lotno: '', dateexpire: '', amount: '', costprice: '' }
   ]);
@@ -409,6 +410,9 @@ export default function DashboardView({
   // Quick Count Modal Handlers (Multi-Lot Supported)
   const handleOpenQuickCount = (drug) => {
     setQuickCountDrug(drug);
+    const existingCountDate = String(drug.countedDetails?.countDate || drug.bfDate || '').trim();
+    const fyStart = currentFiscalYear().startDate;
+    setQuickCountDate(/^\d{4}-\d{2}-\d{2}/.test(existingCountDate) ? existingCountDate.slice(0, 10) : fyStart);
     if (drug.countedDetails?.lots && drug.countedDetails.lots.length > 0) {
       setQuickCountLots(drug.countedDetails.lots.map(l => ({
         lotno: l.lotno || '',
@@ -492,8 +496,8 @@ export default function DashboardView({
           amount: Number(l.amount),
           costprice: l.costprice !== '' ? Number(l.costprice) : (Number(quickCountDrug.costprice) || 0)
         })),
-        countDate: new Date().toISOString().slice(0, 10),
-        countedBy: 'เจ้าหน้าที่ รพ.สต.',
+        countDate: (/^\d{4}-\d{2}-\d{2}/.test(String(quickCountDate || '')) ? String(quickCountDate).slice(0, 10) : currentFiscalYear().startDate),
+        countedBy: user?.officername || user?.username || 'เจ้าหน้าที่ รพ.สต.',
         remark: validLots.length > 1 ? `ตรวจนับ ${validLots.length} Lots จากแดชบอร์ด` : 'บันทึกด่วนจากแดชบอร์ด'
       });
 
@@ -1994,6 +1998,39 @@ export default function DashboardView({
             </div>
 
             <form onSubmit={handleSaveQuickCount} className="space-y-4 flex-1 overflow-y-auto">
+              {/* วันที่ตรวจนับ (ยอดยกมา ณ วันที่) */}
+              <div className="bg-emerald-50/60 border border-emerald-200 rounded-xl p-3 space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-emerald-950 flex items-center space-x-1.5">
+                    <Calendar className="w-4 h-4 text-emerald-600" />
+                    <span>วันที่ตรวจนับ (ยอดยกมา ณ วันที่) *</span>
+                  </label>
+                  <div className="flex items-center space-x-1.5">
+                    <input
+                      type="date"
+                      required
+                      value={quickCountDate}
+                      onChange={(e) => setQuickCountDate(e.target.value)}
+                      onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch (err) {} }}
+                      className="px-2.5 py-1 border border-emerald-300 rounded-lg text-xs font-mono font-bold bg-white text-slate-900 focus:outline-emerald-500 cursor-pointer"
+                    />
+                    {quickCountDate !== currentFiscalYear().startDate && (
+                      <button
+                        type="button"
+                        onClick={() => setQuickCountDate(currentFiscalYear().startDate)}
+                        className="px-2 py-1 rounded-lg bg-white hover:bg-emerald-100 text-emerald-800 border border-emerald-300 text-[11px] font-bold transition-colors cursor-pointer"
+                        title={`เปลี่ยนเป็นวันเริ่มปีงบประมาณ (${currentFiscalYear().startDate})`}
+                      >
+                        ต้นปีงบ ({currentFiscalYear().startDate})
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-[11px] text-emerald-800/80">
+                  ใบรับเข้า/ใบเบิกคลังในตั้งแต่วันที่นี้เป็นต้นไปจะถูกนำมาตัดสต็อกอัตโนมัติ
+                </p>
+              </div>
+
               <div className="space-y-2.5">
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-slate-800 flex items-center space-x-1.5">
