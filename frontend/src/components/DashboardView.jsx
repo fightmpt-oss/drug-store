@@ -71,12 +71,15 @@ export default function DashboardView({
   onNavigateToImport, 
   onNavigateToCount,
   onOpenSubstockQr,
-  isSidebarPinned = false
+  isSidebarPinned = false,
+  externalFilterRequest = null
 }) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState(null);
-  const [statusFilter, setStatusFilter] = useState('all');
-  const [selectedCategories, setSelectedCategories] = useState(['01']); // Default to modern medicine '01' like JHCIS
+  const [statusFilter, setStatusFilter] = useState(() => externalFilterRequest?.status || 'all');
+  const [selectedCategories, setSelectedCategories] = useState(() => (
+    externalFilterRequest?.status ? ALL_JHCIS_CATEGORIES.map(c => c.id) : ['01']
+  )); // Default to modern medicine '01' like JHCIS
   const [drugFlagFilter, setDrugFlagFilter] = useState('1'); // Default to '1:ใช้ยา' like JHCIS
   const [isFlagDropdownOpen, setIsFlagDropdownOpen] = useState(false);
   const [isCategoryDropdownOpen, setIsCategoryDropdownOpen] = useState(false);
@@ -264,6 +267,27 @@ export default function DashboardView({
     dispensed: 'all',
     counted: 'all'
   });
+
+  // รองรับการคลิกจากแจ้งเตือน (Toast / Windows Notify / Navbar Bell) เพื่อกรองรายการยาอัตโนมัติ
+  useEffect(() => {
+    if (!externalFilterRequest?.status) return;
+    setStatusFilter(externalFilterRequest.status);
+    setSelectedCategories(ALL_JHCIS_CATEGORIES.map(c => c.id));
+    setDrugFlagFilter('1');
+    setSearch('');
+    setColFilters({
+      drugcode: '',
+      drugname: '',
+      drugtype: '',
+      tmtcode: '',
+      drugcode24: '',
+      status: 'all',
+      balance: 'all',
+      dispensed: 'all',
+      counted: 'all'
+    });
+    setPage(1);
+  }, [externalFilterRequest?.ts]);
 
   const drugTypeParam = selectedCategories.length === 0 || selectedCategories.length === ALL_JHCIS_CATEGORIES.length
     ? 'all'

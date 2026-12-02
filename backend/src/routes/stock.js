@@ -9,6 +9,7 @@ const {
 } = require('../services/fiscalYearService');
 const {
   getStockCareSummary,
+  getStockAlertsSummary,
   getStockCardDetail,
   getDrugSubstockInfo,
   getDrugDispensingHistory,
@@ -91,6 +92,17 @@ router.get('/overview', async (req, res) => {
       }
     });
     res.json({ success: true, data: summary });
+  } catch (err) {
+    const status = err.status || 500;
+    res.status(status).json({ success: false, code: err.code, message: err.message });
+  }
+});
+
+// Real-time Stock Alerts summary (ยาหมดอายุ / ยาใกล้หมดอายุ / ยาเหลือน้อย)
+router.get('/alerts', async (req, res) => {
+  try {
+    const alerts = await getStockAlertsSummary();
+    res.json({ success: true, data: alerts });
   } catch (err) {
     const status = err.status || 500;
     res.status(status).json({ success: false, code: err.code, message: err.message });

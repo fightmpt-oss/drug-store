@@ -1897,9 +1897,133 @@ async function getVarianceReport(asOfDate) {
   };
 }
 
+/**
+ * สรุปแจ้งเตือนคลังยาแบบ Real-time 3 หมวดสำคัญ (สำหรับ Toast มุมจอ, Windows Notification และ Navbar Bell)
+ * - expired: ยาหมดอายุแล้ว (EXPIRED)
+ * - nearExpiry: ยาใกล้หมดอายุ <= 3 เดือน / <= 6 เดือน (CRITICAL_EXPIRY / NEAR_EXPIRY)
+ * - lowStock: ยาเหลือน้อย / เสี่ยงขาด (LOW_STOCK)
+ */
+async function getStockAlertsSummary() {
+  const summary = await getDrugStockSummary({
+    pageSize: 'all',
+    drugFlagFilter: '1',
+    drugTypeFilter: 'all'
+  });
+
+  const drugs = Array.isArray(summary?.drugs) ? summary.drugs : [];
+
+  const expiredList = [];
+  const nearExpiryList = [];
+  const lowStockList = [];
+
+  for (const d of drugs) {
+    const statuses = Array.isArray(d.statuses) ? d.statuses : [];
+    const activeLots = Array.isArray(d.activeLots) ? d.activeLots : [];
+
+    if (statuses.some(s => s.code === 'EXPIRED')) {
+      const expiredLots = activeLots
+        .filter(l => l.isExpired)
+        .sort((a, b) => (a.daysUntilExp ?? 9999) - (b.daysUntilExp ?? 9999));
+      expiredList.push({
+        drugcode: d.drugcode,
+        drugname: d.drugname,
+        drugnamethai: d.drugnamethai || '',
+        drugunit: d.drugunit || '',
+        mainStoreBalance: Number(d.mainStoreBalance) || 0,
+        currentBalance: Number(d.currentBalance) || 0,
+        expiredLotCount: expiredLots.length,
+        expiredQty: expiredLots.reduce((s, l) => s + (Number(l.remaining) || 0), 0),
+        nearestExpDate: expiredLots[0]?.dateexpire || d.nearestExpDate || null,
+        nearestExpDays: expiredLots[0]?.daysUntilExp ?? d.nearestExpDays ?? 0,
+        lotno: expiredLots[0]?.lotno || ''
+      });
+    }
+
+    if (statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY')) {
+      const nearLots = activeLots
+        .filter(l => l.isCriticalNearExpiry || l.isWarningNearExpiry)
+        .sort((a, b) => (a.daysUntilExp ?? 9999) - (b.daysUntilExp ?? 9999));
+      const isCritical = statuses.some(s => s.code === 'CRITICAL_EXPIRY');
+      nearExpiryList.push({
+        drugcode: d.drugcode,
+        drugname: d.drugname,
+        drugnamethai: d.drugnamethai || '',
+        drugunit: d.drugunit || '',
+        mainStoreBalance: Number(d.mainStoreBalance) || 0,
+        currentBalance: Number(d.currentBalance) || 0,
+        isCritical,
+        nearestExpDate: nearLots[0]?.dateexpire || d.nearestExpDate || null,
+        nearestExpDays: nearLots[0]?.daysUntilExp ?? d.nearestExpDays ?? 9999,
+        lotno: nearLots[0]?.lotno || '',
+        lotRemaining: Number(nearLots[0]?.remaining || 0)
+      });
+    }
+
+    if (statuses.some(s => s.code === 'LOW_STOCK')) {
+      const lowStatus = statuses.find(s => s.code === 'LOW_STOCK');
+      lowStockList.push({
+        drugcode: d.drugcode,
+        drugname: d.drugname,
+        drugnamethai: d.drugnamethai || '',
+        drugunit: d.drugunit || '',
+        mainStoreBalance: Number(d.mainStoreBalance) || 0,
+        currentBalance: Number(d.currentBalance) || 0,
+        minstock: d.minstock ?? null,
+        runwayDays: d.runwayDays ?? null,
+        detail: lowStatus?.detail || 'ยาเหลือน้อย'
+      });
+    }
+  }
+
+  expiredList.sort((a, b) => (a.nearestExpDays - b.nearestExpDays) || String(a.drugname).localeCompare(String(b.drugname)));
+  nearExpiryList.sort((a, b) => (a.nearestExpDays - b.nearestExpDays) || String(a.drugname).localeCompare(String(b.drugname)));
+  lowStockList.sort((a, b) => {
+    const rA = (a.runwayDays !== null && a.runwayDays !== undefined && a.runwayDays >= 0) ? a.runwayDays : 9999;
+    const rB = (b.runwayDays !== null && b.runwayDays !== undefined && b.runwayDays >= 0) ? b.runwayDays : 9999;
+    if (rA !== rB) return rA - rB;
+    if (a.currentBalance !== b.currentBalance) return a.currentBalance - b.currentBalance;
+    return String(a.drugname).localeCompare(String(b.drugname));
+  });
+
+  const uniqueCodes = new Set([
+    ...expiredList.map(x => x.drugcode),
+    ...nearExpiryList.map(x => x.drugcode),
+    ...lowStockList.map(x => x.drugcode)
+  ]);
+
+  const expiredCodes = expiredList.map(x => x.drugcode);
+  const nearExpiryCodes = nearExpiryList.map(x => x.drugcode);
+  const lowStockCodes = lowStockList.map(x => x.drugcode);
+
+  return {
+    checkedAt: new Date().toISOString(),
+    totalAlertDrugs: uniqueCodes.size,
+    totalCategoriesActive: [expiredList.length > 0, nearExpiryList.length > 0, lowStockList.length > 0].filter(Boolean).length,
+    expired: {
+      count: expiredList.length,
+      codes: expiredCodes,
+      items: expiredList.slice(0, 10)
+    },
+    nearExpiry: {
+      count: nearExpiryList.length,
+      criticalCount: nearExpiryList.filter(x => x.isCritical).length,
+      warningCount: nearExpiryList.filter(x => !x.isCritical).length,
+      codes: nearExpiryCodes,
+      items: nearExpiryList.slice(0, 10)
+    },
+    lowStock: {
+      count: lowStockList.length,
+      codes: lowStockCodes,
+      items: lowStockList.slice(0, 10)
+    },
+    signature: `E:${[...expiredCodes].sort().join(',')}|N:${[...nearExpiryCodes].sort().join(',')}|L:${[...lowStockCodes].sort().join(',')}`
+  };
+}
+
 module.exports = {
   getDrugStockSummary,
   getStockCareSummary: getDrugStockSummary,
+  getStockAlertsSummary,
   getStockCardDetail,
   getDrugSubstockInfo,
   getDrugDispensingHistory,

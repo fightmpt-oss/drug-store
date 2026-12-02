@@ -133,6 +133,11 @@ export const api = {
     return request(`/stock/overview?${query}`);
   },
 
+  // Real-time Stock Alerts (ยาหมดอายุ / ใกล้หมดอายุ / เหลือน้อย)
+  async getStockAlerts() {
+    return request(`/stock/alerts`);
+  },
+
   // Single Drug Stock Card
   async getStockCard(drugcode, params = {}) {
     const query = new URLSearchParams(params).toString();

@@ -97,6 +97,8 @@ export default function App() {
   const [stockCardDateRange, setStockCardDateRange] = useState(null);
   const [substockDrugCode, setSubstockDrugCode] = useState(initialRoute.drugCode);
   const [safetyAlertCount, setSafetyAlertCount] = useState(0);
+  const [stockAlerts, setStockAlerts] = useState(null);
+  const [dashboardFilterRequest, setDashboardFilterRequest] = useState(null);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [dismissedUpdateTag, setDismissedUpdateTag] = useState(() => {
     try { return sessionStorage.getItem('jhcis_dismissed_update_tag') || ''; } catch (e) { return ''; }
@@ -277,7 +279,14 @@ export default function App() {
     try { await api.logout(); } catch (e) {}
     setUser(null);
     localStorage.removeItem('jhcis_user');
+    try { sessionStorage.removeItem('jhcis_stock_alert_seen_v1'); } catch (e) {}
     setSafetyAlertCount(0);
+    setStockAlerts(null);
+  };
+
+  const handleNavigateDashboardFilter = (status) => {
+    setDashboardFilterRequest({ status, ts: Date.now() });
+    navigateToTab('dashboard');
   };
 
   // Live polling สำหรับเตือน Triple Whammy ทันทีที่เมนูด้านข้าง
@@ -439,6 +448,9 @@ export default function App() {
             setIsSidebarPinned(next);
             try { localStorage.setItem('jhcis_sidebar_pinned', String(next)); } catch (e) {}
           }}
+          safetyAlertCount={safetyAlertCount}
+          stockAlerts={stockAlerts}
+          onNavigateDashboardFilter={handleNavigateDashboardFilter}
         />
 
         {/* คำเตือนโหมดจำลอง / DB หลุด — แสดงตลอดเพื่อไม่ให้เข้าใจผิดว่าเป็นข้อมูลจริง */}
@@ -529,6 +541,7 @@ export default function App() {
               onNavigateToCount={() => navigateToTab('initial-count')}
               onOpenSubstockQr={handleOpenSubstockQr}
               isSidebarPinned={isSidebarPinned}
+              externalFilterRequest={dashboardFilterRequest}
             />
           )}
 
@@ -611,11 +624,13 @@ export default function App() {
         />
       )}
 
-      {/* Real-time Safety Toast Notifier (Facebook style corner toast + Windows desktop notification) */}
+      {/* Real-time Safety & Stock Alerts Toast Notifier (corner toast + Windows desktop notification) */}
       <SafetyToastNotifier
         user={user}
         onNavigateSafety={() => navigateToTab('safety')}
         onCountChange={(count) => setSafetyAlertCount(count)}
+        onNavigateDashboardFilter={handleNavigateDashboardFilter}
+        onStockAlertsChange={setStockAlerts}
       />
 
     </div>

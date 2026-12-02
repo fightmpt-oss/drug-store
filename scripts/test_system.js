@@ -823,6 +823,21 @@ async function run() {
     `urlCode=${qrUrlLookup.data?.data?.drug?.drugcode}, payload=${qrUrlLookup.data?.data?.qrPayload}`
   );
 
+  // ---------- 16c. STOCK ALERTS SUMMARY (หมดอายุ / ใกล้หมดอายุ / เหลือน้อย) ----------
+  const stockAlertsRes = await api('GET', '/api/stock/alerts', null, TOKEN);
+  const stockAlertsData = stockAlertsRes.data?.data;
+  log('STOCK ALERTS: คืนรายการแจ้งเตือน 3 หมวด (expired / nearExpiry / lowStock) พร้อม signature',
+    stockAlertsRes.status === 200 &&
+    stockAlertsRes.data?.success === true &&
+    typeof stockAlertsData?.totalAlertDrugs === 'number' &&
+    Array.isArray(stockAlertsData?.expired?.items) &&
+    Array.isArray(stockAlertsData?.nearExpiry?.items) &&
+    Array.isArray(stockAlertsData?.lowStock?.items) &&
+    typeof stockAlertsData?.signature === 'string' &&
+    stockAlertsData.signature.startsWith('E:'),
+    `totalAlertDrugs=${stockAlertsData?.totalAlertDrugs}, expired=${stockAlertsData?.expired?.count}, nearExpiry=${stockAlertsData?.nearExpiry?.count}, lowStock=${stockAlertsData?.lowStock?.count}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });
