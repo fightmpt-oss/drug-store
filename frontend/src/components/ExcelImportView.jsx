@@ -19,7 +19,9 @@ import {
   ExternalLink,
   Search,
   X,
-  Layers
+  Layers,
+  ChevronDown,
+  ChevronUp
 } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -36,6 +38,7 @@ export default function ExcelImportView({ onImportSuccess }) {
 
   // Saved receipts & document folder info
   const [recentReceipts, setRecentReceipts] = useState([]);
+  const [expandedReceiptNo, setExpandedReceiptNo] = useState(null);
   const [savedFilesInfo, setSavedFilesInfo] = useState({ folderPath: '', files: [] });
   const [deletingFileKey, setDeletingFileKey] = useState(null);
   const isAdmin = (() => {
@@ -230,12 +233,15 @@ export default function ExcelImportView({ onImportSuccess }) {
       found.drugunit === 'แผง' || (found.drugname || '').includes('ถุงชาเล็ก')
     ));
     const nextCountByPack = autoPackUnit ? true : Boolean(prevItem.countByPack);
+    const isManualMode = previewData.fileType === 'manual';
     const nextAmount = (prevItem.issuedQty > 0 && prevItem.packSize > 1)
       ? (nextCountByPack ? prevItem.issuedQty : prevItem.issuedQty * prevItem.packSize)
       : prevItem.amount;
     const nextCost = (prevItem.issuedQty > 0 && prevItem.packSize > 1 && prevItem.pricePerPack > 0)
       ? (nextCountByPack ? prevItem.pricePerPack : Number((prevItem.pricePerPack / prevItem.packSize).toFixed(4)))
-      : (prevItem.cost || (found ? Number(found.costprice || 0) : 0));
+      : (isManualMode
+        ? (found ? Number(found.costprice || 0) : 0)
+        : (prevItem.cost || (found ? Number(found.costprice || 0) : 0)));
 
     updatedItems[index] = {
       ...prevItem,
@@ -247,11 +253,11 @@ export default function ExcelImportView({ onImportSuccess }) {
       matchedDrugCode: newDrugCode,
       matchedDrugName: found ? found.drugname : '',
       matchedDrugUnit: found ? found.drugunit : '',
-      drugname: prevItem.drugname || (found ? found.drugname : ''),
+      drugname: isManualMode ? (found ? found.drugname : '') : (prevItem.drugname || (found ? found.drugname : '')),
       matchStatus: newDrugCode ? 'MATCHED' : 'UNMATCHED',
-      matchType: newDrugCode ? 'MANUAL_SELECTED (ผู้ใช้เลือกเอง - บันทึกจำค่าแล้ว)' : '',
+      matchType: newDrugCode ? (isManualMode ? 'MANUAL_ENTRY (เลือกรายการยาโดยตรง)' : 'MANUAL_SELECTED (ผู้ใช้เลือกเอง - บันทึกจำค่าแล้ว)') : '',
       confidence: newDrugCode ? 100 : 0,
-      isAutoSaved: Boolean(newDrugCode)
+      isAutoSaved: Boolean(newDrugCode) && !isManualMode
     };
 
     const st = recomputeStats(updatedItems);
@@ -263,7 +269,7 @@ export default function ExcelImportView({ onImportSuccess }) {
     });
 
     // บันทึกความจำการจับคู่ทันที (Hospital Alias Memory) เพื่อให้งวดถัดไปจำค่าได้อัตโนมัติ
-    if (newDrugCode && (prevItem.drugname || prevItem.hosdrugcode)) {
+    if (newDrugCode && previewData.fileType !== 'manual' && (prevItem.drugname || prevItem.hosdrugcode)) {
       api.saveMapping({
         hospitalDrugName: prevItem.drugname,
         drugname: prevItem.drugname,
@@ -560,6 +566,55 @@ export default function ExcelImportView({ onImportSuccess }) {
       stats: st,
       items: updatedItems
     });
+    if (previewData.fileType === 'manual') {
+      openDrugPicker(previewData.items.length, '');
+    }
+  };
+
+  // บันทึกรับยาด้วยตนเอง (ไม่มีไฟล์ Excel/PDF) — ใช้ตารางเดียวกับการนำเข้าไฟล์
+  const handleStartManualReceipt = () => {
+    if (pdfPreviewUrl) {
+      URL.revokeObjectURL(pdfPreviewUrl);
+      setPdfPreviewUrl(null);
+    }
+    setFile(null);
+    setError(null);
+    setImportResult(null);
+    const firstRow = {
+      rowIndex: 1,
+      hosdrugcode: '',
+      tmtid: '',
+      drugname: '',
+      drugtype: 'เพิ่มด้วยตนเอง',
+      lot: '',
+      expdate: '',
+      amount: 1,
+      cost: 0,
+      matchStatus: 'UNMATCHED',
+      matchType: '',
+      confidence: 0,
+      matchedDrugCode: '',
+      matchedDrugName: '',
+      matchedDrugUnit: ''
+    };
+    const items = [firstRow];
+    const st = recomputeStats(items);
+    setPreviewData({
+      fileType: 'manual',
+      fileName: 'บันทึกรับยาด้วยตนเอง (ไม่มีไฟล์)',
+      savedFileName: '',
+      savedSubFolder: '',
+      totalItems: st.total,
+      stats: st,
+      items
+    });
+    setReceiptInfo(prev => ({
+      ...prev,
+      receiveno: '',
+      receivedate: new Date().toISOString().slice(0, 10),
+      note: prev.note || 'บันทึกรับยาด้วยตนเอง (ไม่มีไฟล์ Excel/PDF)'
+    }));
+    openDrugPicker(0, '');
   };
 
   const handleRemoveRow = (index) => {
@@ -587,6 +642,12 @@ export default function ExcelImportView({ onImportSuccess }) {
     try {
       setImporting(true);
       setError(null);
+
+      if (previewData.fileType === 'manual' && !receiptInfo.receivedate) {
+        setError('กรุณาระบุ "วันที่รับ" ก่อนบันทึกรับยาด้วยตนเอง');
+        setImporting(false);
+        return;
+      }
 
       const itemsToImport = previewData.items
         .filter(i => i.matchedDrugCode && Number(i.amount) > 0)
@@ -729,7 +790,15 @@ export default function ExcelImportView({ onImportSuccess }) {
               {importResult.message}
             </h3>
             <p className="text-xs text-emerald-700">
-              บันทึกยอดยาเข้าคลังและเก็บไฟล์เอกสารไว้ในโฟลเดอร์ <code className="font-mono font-bold">received_documents/</code> เรียบร้อยแล้ว สามารถตรวจสอบยอดคงเหลือและ Stock Card ได้ที่เมนูแดชบอร์ดทันที
+              {importResult.sourceType === 'manual' ? (
+                <>
+                  บันทึกใบรับยาด้วยตนเอง (เลขที่ <code className="font-mono font-bold">{importResult.receiveno || '-'}</code>) ลงฐานข้อมูลคลังยา (<code className="font-mono font-bold">receipts.json</code>) เรียบร้อยแล้ว สามารถตรวจสอบยอดคงเหลือ, Stock Card และเบิกคลังในได้ทันที
+                </>
+              ) : (
+                <>
+                  บันทึกยอดยาเข้าคลังและเก็บไฟล์เอกสารไว้ในโฟลเดอร์ <code className="font-mono font-bold">received_documents/</code> เรียบร้อยแล้ว สามารถตรวจสอบยอดคงเหลือและ Stock Card ได้ที่เมนูแดชบอร์ดทันที
+                </>
+              )}
             </p>
           </div>
         </div>
@@ -789,6 +858,31 @@ export default function ExcelImportView({ onImportSuccess }) {
         </div>
       )}
 
+      {/* Manual Receipt Entry (ไม่มีไฟล์) */}
+      {!previewData && !loading && (
+        <div className="bg-white border border-blue-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-2xs">
+          <div className="flex items-start space-x-3">
+            <div className="w-10 h-10 rounded-xl bg-blue-100 text-blue-700 flex items-center justify-center shrink-0">
+              <Plus className="w-5 h-5" />
+            </div>
+            <div className="text-xs">
+              <div className="font-bold text-slate-800 text-sm">ไม่มีไฟล์ Excel / PDF? บันทึกรับยาด้วยตนเอง</div>
+              <p className="text-slate-600 mt-0.5 leading-relaxed">
+                เช่น ไปรับยาจาก รพ.แม่ข่ายมาโดยไม่มีไฟล์ใบส่งยา — เลือกรายการยา กรอกจำนวน Lot วันหมดอายุ และวันที่รับ ระบบจะบันทึกเป็นใบรับยาเข้าคลังในเหมือนนำเข้าจากไฟล์ (ขึ้น Stock Card และ Lot ในหน้าเบิกคลังในทันที)
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartManualReceipt}
+            className="flex items-center space-x-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold shadow-xs transition-colors cursor-pointer shrink-0"
+          >
+            <Plus className="w-4 h-4" />
+            <span>บันทึกรับยาด้วยตนเอง</span>
+          </button>
+        </div>
+      )}
+
       {/* Loading state during upload */}
       {loading && (
         <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center shadow-2xs space-y-3">
@@ -807,19 +901,23 @@ export default function ExcelImportView({ onImportSuccess }) {
             <div className="flex flex-wrap items-center justify-between gap-2 pb-3 mb-4 border-b border-slate-200 text-slate-800 font-bold text-sm">
               <div className="flex items-center space-x-2">
                 <Building className="w-4 h-4 text-emerald-600" />
-                <span>บันทึกข้อมูลการรับยาเข้าคลัง — ไฟล์: {previewData.fileName}</span>
+                <span>{previewData.fileType === 'manual' ? 'บันทึกรับยาด้วยตนเอง (ไม่มีไฟล์ใบส่งยา)' : `บันทึกข้อมูลการรับยาเข้าคลัง — ไฟล์: ${previewData.fileName}`}</span>
                 <span className={`px-2 py-0.5 rounded text-[11px] font-bold uppercase ${
                   previewData.fileType === 'pdf'
                     ? 'bg-rose-100 text-rose-800 border border-rose-200'
-                    : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
+                    : previewData.fileType === 'manual'
+                      ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                      : 'bg-emerald-100 text-emerald-800 border border-emerald-200'
                 }`}>
                   {previewData.fileType}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-[11px] font-normal text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded border border-blue-200">
-                  เก็บไฟล์ต้นฉบับแล้วที่: received_documents/{previewData.savedSubFolder}/{previewData.savedFileName}
-                </span>
+                {previewData.fileType !== 'manual' && (
+                  <span className="text-[11px] font-normal text-blue-700 bg-blue-50 px-2.5 py-0.5 rounded border border-blue-200">
+                    เก็บไฟล์ต้นฉบับแล้วที่: received_documents/{previewData.savedSubFolder}/{previewData.savedFileName}
+                  </span>
+                )}
                 <span className="text-[11px] font-normal text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded border border-emerald-200">
                   ฐานข้อมูลสต็อก: data/localdb/receipts.json
                 </span>
@@ -952,7 +1050,7 @@ export default function ExcelImportView({ onImportSuccess }) {
                 }}
                 className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs font-medium transition-colors cursor-pointer"
               >
-                เลือกไฟล์ใหม่
+                {previewData.fileType === 'manual' ? 'ยกเลิก' : 'เลือกไฟล์ใหม่'}
               </button>
 
               <button
@@ -1044,8 +1142,8 @@ export default function ExcelImportView({ onImportSuccess }) {
                   <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
                     <tr>
                       <th className="py-3 px-2.5">#</th>
-                      <th className="py-3 px-2.5 min-w-[160px]">ชื่อยา (จากไฟล์)</th>
-                      <th className="py-3 px-2.5 min-w-[230px]">จับคู่รหัสยาใน JHCIS (cdrug)</th>
+                      <th className="py-3 px-2.5 min-w-[160px]">{previewData.fileType === 'manual' ? 'ชื่อรายการยา' : 'ชื่อยา (จากไฟล์)'}</th>
+                      <th className="py-3 px-2.5 min-w-[230px]">{previewData.fileType === 'manual' ? 'รหัสยาใน JHCIS (คลิกเปลี่ยน)' : 'จับคู่รหัสยาใน JHCIS (cdrug)'}</th>
                       <th className="py-3 px-2.5 min-w-[110px]">Lot No.</th>
                       <th className="py-3 px-2.5 min-w-[130px]">วันหมดอายุ (Exp)</th>
                       <th className="py-3 px-2.5 text-right min-w-[100px]">จำนวนรับ</th>
@@ -1368,6 +1466,107 @@ export default function ExcelImportView({ onImportSuccess }) {
               โฟลเดอร์เก็บไฟล์: {savedFilesInfo.folderPath || 'received_documents'}
             </span>
           </div>
+
+          {recentReceipts.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-xs font-semibold text-slate-700">
+                ประวัติใบรับยาล่าสุดที่บันทึกเข้าคลัง ({recentReceipts.length} ใบล่าสุด):
+              </div>
+              <div className="overflow-x-auto border border-slate-200 rounded-xl">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 text-slate-600 font-semibold border-b border-slate-200">
+                    <tr>
+                      <th className="py-2 px-3">ประเภท</th>
+                      <th className="py-2 px-3">เลขที่ใบรับ</th>
+                      <th className="py-2 px-3">วันที่รับ</th>
+                      <th className="py-2 px-3">ผู้ส่ง / รพ.แม่ข่าย</th>
+                      <th className="py-2 px-3 text-right">รายการ</th>
+                      <th className="py-2 px-3 text-right">จำนวนรวม</th>
+                      <th className="py-2 px-3">ผู้บันทึก</th>
+                      <th className="py-2 px-3 text-center">รายละเอียด</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {recentReceipts.map((r) => {
+                      const items = Array.isArray(r.items) ? r.items : [];
+                      const totalQty = items.reduce((s, it) => s + (Number(it.amount) || 0), 0);
+                      const isExpanded = expandedReceiptNo === r.receiveno;
+                      const src = (r.sourceType || 'excel').toLowerCase();
+                      const badgeCls = src === 'manual'
+                        ? 'bg-blue-100 text-blue-800 border-blue-200'
+                        : src === 'pdf'
+                          ? 'bg-rose-100 text-rose-800 border-rose-200'
+                          : 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                      return (
+                        <React.Fragment key={r.receiveno}>
+                          <tr className="hover:bg-slate-50 transition-colors">
+                            <td className="py-2 px-3 whitespace-nowrap">
+                              <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${badgeCls}`}>
+                                {src}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3 font-mono font-semibold text-slate-800 whitespace-nowrap">{r.receiveno}</td>
+                            <td className="py-2 px-3 font-mono text-slate-700 whitespace-nowrap">{r.receivedate || '-'}</td>
+                            <td className="py-2 px-3 text-slate-700">{r.supplier || '-'}</td>
+                            <td className="py-2 px-3 text-right font-mono text-slate-700">{items.length}</td>
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-700">{totalQty.toLocaleString()}</td>
+                            <td className="py-2 px-3 text-slate-600">{r.receiver || '-'}</td>
+                            <td className="py-2 px-3 text-center">
+                              <button
+                                type="button"
+                                onClick={() => setExpandedReceiptNo(isExpanded ? null : r.receiveno)}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                              >
+                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                <span>{isExpanded ? 'ซ่อน' : 'ดูรายการ'}</span>
+                              </button>
+                            </td>
+                          </tr>
+                          {isExpanded && (
+                            <tr className="bg-slate-50/70">
+                              <td colSpan={8} className="p-3">
+                                {r.note && (
+                                  <div className="text-[11px] text-slate-600 mb-2">
+                                    <span className="font-semibold">หมายเหตุ:</span> {r.note}
+                                  </div>
+                                )}
+                                <div className="overflow-x-auto bg-white border border-slate-200 rounded-lg">
+                                  <table className="w-full text-left text-[11px]">
+                                    <thead className="bg-slate-100 text-slate-600 font-semibold border-b border-slate-200">
+                                      <tr>
+                                        <th className="py-1.5 px-2.5">รหัสยา</th>
+                                        <th className="py-1.5 px-2.5">ชื่อรายการยา</th>
+                                        <th className="py-1.5 px-2.5">Lot No.</th>
+                                        <th className="py-1.5 px-2.5">วันหมดอายุ</th>
+                                        <th className="py-1.5 px-2.5 text-right">จำนวน</th>
+                                        <th className="py-1.5 px-2.5 text-right">ทุน/หน่วย</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-slate-100">
+                                      {items.map((it, idx) => (
+                                        <tr key={idx}>
+                                          <td className="py-1.5 px-2.5 font-mono text-slate-700">{it.drugcode}</td>
+                                          <td className="py-1.5 px-2.5 text-slate-800 font-medium">{it.drugname || '-'}</td>
+                                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{it.lotno || '-'}</td>
+                                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{it.dateexpire || 'ไม่ระบุ'}</td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-700">{Number(it.amount || 0).toLocaleString()}</td>
+                                          <td className="py-1.5 px-2.5 text-right font-mono text-slate-600">{Number(it.costprice || 0).toLocaleString()}</td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              </td>
+                            </tr>
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           {savedFilesInfo.files.length > 0 && (
             <div className="space-y-2">

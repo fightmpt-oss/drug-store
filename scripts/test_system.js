@@ -765,6 +765,50 @@ async function run() {
     `count0099=${icAfterSnap.data?.data?.countsMap?.['0099']?.totalAmount}, recFound=${Boolean(snapRecFound)}`
   );
 
+  // ---------- 16. MANUAL RECEIPT ENTRY (บันทึกรับยาด้วยตนเอง ไม่มีไฟล์ Excel/PDF) ----------
+  const mapPreManual = await api('GET', '/api/mappings', null, TOKEN);
+  const subPreManual = await api('GET', '/api/stock/substock/drug/0005', null, TOKEN);
+  const preMainBal0005 = Number(subPreManual.data?.data?.hybridSummary?.mainStoreBalance || 0);
+
+  const manualImpRes = await api('POST', '/api/excel/import', {
+    receiveno: '',
+    receivedate: '2026-11-02',
+    supplier: 'รพ.สารภี',
+    note: 'รับยาด้วยตนเอง (ไม่มีไฟล์ Excel)',
+    sourceFile: '',
+    sourceType: 'manual',
+    items: [
+      {
+        drugcode: '0005',
+        drugname: 'Omeprazole 20 mg capsule',
+        lotno: 'LOT-MAN-01',
+        dateexpire: '2028-11-02',
+        amount: 10,
+        costprice: 0.85
+      }
+    ]
+  }, STAFF_TOKEN);
+
+  const recAfterManual = await api('GET', '/api/excel/receipts?limit=20', null, TOKEN);
+  const manualRecFound = (recAfterManual.data?.data || []).find(r => r.receiveno === manualImpRes.data?.receiveno);
+  const subPostManual = await api('GET', '/api/stock/substock/drug/0005', null, TOKEN);
+  const postMainBal0005 = Number(subPostManual.data?.data?.hybridSummary?.mainStoreBalance || 0);
+  const manualLotFound = (subPostManual.data?.data?.mainStoreLots || []).find(l => l.lotno === 'LOT-MAN-01');
+  const mapPostManual = await api('GET', '/api/mappings', null, TOKEN);
+
+  log('MANUAL RECEIPT: บันทึกรับยาด้วยตนเอง (sourceType=manual) รันเลขใบรับ + อัปเดต Lot คลังใน +10 และไม่ปนเปื้อน Alias Mappings',
+    manualImpRes.status === 200 &&
+    manualImpRes.data?.success === true &&
+    manualImpRes.data?.sourceType === 'manual' &&
+    Boolean(manualImpRes.data?.receiveno) &&
+    manualRecFound?.sourceType === 'manual' &&
+    manualRecFound?.items?.[0]?.amount === 10 &&
+    postMainBal0005 === preMainBal0005 + 10 &&
+    manualLotFound?.remaining === 10 &&
+    (mapPostManual.data?.data?.length || 0) === (mapPreManual.data?.data?.length || 0),
+    `receiveno=${manualImpRes.data?.receiveno}, bal=${preMainBal0005}->${postMainBal0005}, lotRem=${manualLotFound?.remaining}, maps=${mapPreManual.data?.data?.length}->${mapPostManual.data?.data?.length}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

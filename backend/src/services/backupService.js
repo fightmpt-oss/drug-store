@@ -15,7 +15,9 @@ const path = require('path');
 
 // ระบุ Root ของโปรเจกต์ (ทำงานได้ทั้งโฟลเดอร์พัฒนา และ C:\Drug Store หลังติดตั้ง)
 const PROJECT_ROOT = path.resolve(__dirname, '../../..');
-const BACKUP_DIR = path.join(PROJECT_ROOT, 'backup');
+const BACKUP_DIR = process.env.JHCIS_DATA_DIR
+  ? path.join(path.resolve(process.env.JHCIS_DATA_DIR), 'backup')
+  : path.join(PROJECT_ROOT, 'backup');
 const CATALOGUE_DIR = path.join(PROJECT_ROOT, 'drugcatalogue');
 const RECEIVED_PDF_DIR = path.join(PROJECT_ROOT, 'received_documents', 'pdf');
 const RECEIVED_EXCEL_DIR = path.join(PROJECT_ROOT, 'received_documents', 'excel');

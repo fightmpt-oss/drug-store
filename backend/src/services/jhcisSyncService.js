@@ -64,6 +64,7 @@ async function commitStockReceipt(receiptData = {}) {
     success: true,
     receiveno: saved.receiveno,
     receivedate: saved.receivedate,
+    sourceType: saved.sourceType,
     totalItems: saved.items.length,
     missingExpiryItems: missingExp,
     message: `บันทึกใบรับยา ${saved.items.length} รายการ เข้าฐานข้อมูลของระบบ (data/localdb/receipts.json) เรียบร้อย` +

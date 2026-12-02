@@ -219,7 +219,7 @@ router.post('/import', async (req, res) => {
           }
         }
 
-        if (drugCode && (normName || normHosCode)) {
+        if (sourceType !== 'manual' && drugCode && (normName || normHosCode)) {
           let existing = memoryStore.drugMappings.find(m => {
             if (m.pcucode && currentPcu && m.pcucode !== currentPcu) return false;
             if (normHosCode && m.hosdrugcode && m.hosdrugcode.toLowerCase() === normHosCode) return true;
