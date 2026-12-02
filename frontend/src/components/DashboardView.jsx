@@ -41,7 +41,8 @@ import {
   Tag,
   Trash2,
   Plus,
-  QrCode
+  QrCode,
+  Copy
 } from 'lucide-react';
 import { api } from '../services/api';
 import { currentFiscalYear, prevFiscalYear, nextFiscalYear, fiscalYearByBE } from '../utils/fiscalYear';
@@ -158,7 +159,8 @@ export default function DashboardView({
       nameMeta: 'text-[9px] gap-1',
       actionBtn: 'px-1.5 py-0.5 text-[10px]',
       actionIcon: 'w-2.5 h-2.5',
-      numText: 'text-[11px] font-mono font-bold'
+      numText: 'text-[11px] font-mono font-bold',
+      counterSubText: 'text-[11px]'
     },
     normal: {
       tableText: 'text-xs sm:text-[12.5px] leading-normal',
@@ -173,7 +175,8 @@ export default function DashboardView({
       nameMeta: 'text-[10px] gap-1.5',
       actionBtn: 'px-1.5 py-1 text-[10px] sm:text-xs',
       actionIcon: 'w-3 h-3',
-      numText: 'text-xs sm:text-sm font-mono font-bold'
+      numText: 'text-xs sm:text-sm font-mono font-bold',
+      counterSubText: 'text-xs'
     },
     large: {
       tableText: 'text-sm sm:text-[14.5px] leading-relaxed',
@@ -188,11 +191,53 @@ export default function DashboardView({
       nameMeta: 'text-[11px] gap-2',
       actionBtn: 'px-2 py-1.5 text-xs font-bold',
       actionIcon: 'w-3.5 h-3.5',
-      numText: 'text-sm sm:text-base font-mono font-bold'
+      numText: 'text-sm sm:text-base font-mono font-bold',
+      counterSubText: 'text-xs sm:text-[13px]'
     }
   };
 
   const currentDensity = densityStyles[tableDensity] || densityStyles.compact;
+
+  // Click-to-copy state for TMT & 24-digit codes (supports both HTTPS clipboard & HTTP LAN fallback)
+  const [copiedCodeKey, setCopiedCodeKey] = useState('');
+  const copyTimerRef = useRef(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    };
+  }, []);
+
+  const handleCopyCode = async (value, key) => {
+    const text = String(value || '').trim();
+    if (!text) return;
+    let ok = false;
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+        ok = true;
+      }
+    } catch (e) {}
+    if (!ok) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.setAttribute('readonly', '');
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.focus();
+        ta.select();
+        ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (e) {}
+    }
+    if (ok) {
+      setCopiedCodeKey(key);
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = setTimeout(() => setCopiedCodeKey(''), 1500);
+    }
+  };
 
   // Table Sorting State
   const [sortBy, setSortBy] = useState('default');
@@ -1382,7 +1427,7 @@ export default function DashboardView({
       {/* Main Stock Table - Sortable & Column Filters */}
       <div className="bg-white rounded-xl border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto table-responsive table-scroll-visible max-h-[calc(100vh-210px)] min-h-[380px] overflow-y-auto">
-          <table className={`w-full text-left ${currentDensity.tableText} min-w-[1380px]`}>
+          <table className={`w-full text-left ${currentDensity.tableText} min-w-[1290px]`}>
             <thead className="bg-slate-100 text-slate-800 font-bold border-b border-slate-200 sticky top-0 z-20 shadow-xs">
               {/* Header Title Row with Sort Triggers */}
               <tr>
@@ -1390,13 +1435,13 @@ export default function DashboardView({
                 {renderSortableHeader('ชื่อยา (Tradename / ไทย)', 'drugname', 'auto', 'text-left', 'คลิกเพื่อเรียงตามชื่อยา ก-ฮ หรือ A-Z', '', '220px')}
                 {renderSortableHeader('ชนิด / รหัสกลุ่มยา', 'drugtype', '130px', 'text-left', 'คลิกเพื่อเรียงตามกลุ่มเวชภัณฑ์', '', '125px')}
                 {renderSortableHeader('รหัส TMT', 'tmtcode', '95px', 'text-center', 'คลิกเพื่อเรียงตามรหัส TMT 6 หลัก', '', '90px')}
-                {renderSortableHeader('รหัสยา 24 หลัก', 'drugcode24', '135px', 'text-left', 'คลิกเพื่อเรียงตามรหัสมาตรฐาน 24 หลัก', '', '130px')}
+                {renderSortableHeader('รหัสยา 24 หลัก', 'drugcode24', '145px', 'text-left', 'คลิกเพื่อเรียงตามรหัสมาตรฐาน 24 หลัก', '', '140px')}
                 {renderSortableHeader('ยกมา', 'broughtForward', '95px', 'text-right', 'คลิกเพื่อเรียงตามยอดยกมา', '', '90px')}
                 {renderSortableHeader('รับเข้า', 'totalReceived', '95px', 'text-right', 'คลิกเพื่อเรียงตามยอดรับเข้า Excel', '', '90px')}
                 {renderSortableHeader('จ่ายออก', 'totalDispensed', '105px', 'text-right', 'คลิกเพื่อเรียงตามยอดจ่ายยาจริงใน JHCIS', '', '100px')}
-                {renderSortableHeader('คงเหลือคลังยาใน', 'currentBalance', '130px', 'text-right', 'ยอดคงเหลือจริงในคลังยาใน (= ยกมา + รับเข้า − เบิกไปเคาน์เตอร์) คลิกเพื่อเรียงลำดับ', '', '125px')}
+                {renderSortableHeader('คงเหลือคลังยาใน', 'currentBalance', '145px', 'text-right', 'ยอดคงเหลือจริงในคลังยาใน (= ยกมา + รับเข้า − เบิกไปเคาน์เตอร์) คลิกเพื่อเรียงลำดับ', '', '140px')}
                 {renderSortableHeader('สถานะคลัง', 'status', '130px', 'text-center', 'คลิกเพื่อเรียงตามสถานะความเร่งด่วนของยา', '', '125px')}
-                <th className={`${currentDensity.headerPadding} bg-slate-100 text-center whitespace-nowrap`} style={{ width: '235px', minWidth: '235px' }}>
+                <th className={`${currentDensity.headerPadding} bg-slate-100 text-center whitespace-nowrap`} style={{ width: '142px', minWidth: '142px' }}>
                   จัดการ
                 </th>
               </tr>
@@ -1449,7 +1494,7 @@ export default function DashboardView({
                   </th>
 
                   {/* Filter: drugcode24 */}
-                  <th className="p-1 align-top bg-slate-100" style={{ width: '135px', minWidth: '130px' }}>
+                  <th className="p-1 align-top bg-slate-100" style={{ width: '145px', minWidth: '140px' }}>
                     <input
                       type="text"
                       placeholder="24 หลัก..."
@@ -1491,7 +1536,7 @@ export default function DashboardView({
                   </th>
 
                   {/* Filter: Balance */}
-                  <th className="p-1 align-top bg-slate-100" style={{ width: '115px', minWidth: '110px' }}>
+                  <th className="p-1 align-top bg-slate-100" style={{ width: '145px', minWidth: '140px' }}>
                     <select
                       value={colFilters.balance}
                       onChange={(e) => handleColFilterChange('balance', e.target.value)}
@@ -1520,7 +1565,7 @@ export default function DashboardView({
                   </th>
 
                   {/* Clear button */}
-                  <th className="p-1 align-top text-center bg-slate-100" style={{ width: '235px', minWidth: '235px' }}>
+                  <th className="p-1 align-top text-center bg-slate-100" style={{ width: '142px', minWidth: '142px' }}>
                     {hasActiveColFilters ? (
                       <button
                         onClick={clearAllColFilters}
@@ -1641,27 +1686,71 @@ export default function DashboardView({
                         </div>
                       </td>
 
-                      {/* 4. tmtcode รหัส tmtid */}
+                      {/* 4. tmtcode รหัส tmtid (คลิกคัดลอกได้ทันที) */}
                       <td className={`${currentDensity.cellPadding} text-center align-middle whitespace-nowrap overflow-hidden`} style={{ width: '95px', minWidth: '90px' }}>
-                        {item.tmtcode ? (
-                          <div className={`font-mono font-black text-rose-600 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded inline-block ${currentDensity.codeText} tracking-tight`} title={`รหัส TMT 6 หลัก: ${item.tmtcode}`}>
-                            {item.tmtcode}
-                          </div>
-                        ) : (
+                        {item.tmtcode ? (() => {
+                          const tmtKey = `tmt:${item.drugcode}`;
+                          const isCopied = copiedCodeKey === tmtKey;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(item.tmtcode, tmtKey)}
+                              className={`group inline-flex items-center gap-1 font-mono font-black px-1.5 py-0.5 rounded border transition-all cursor-pointer ${currentDensity.codeText} tracking-tight ${
+                                isCopied
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-400'
+                                  : 'text-rose-600 bg-rose-50 hover:bg-rose-100 border-rose-200 hover:border-rose-400'
+                              }`}
+                              title={`คลิกเพื่อคัดลอกรหัส TMT 6 หลัก: ${item.tmtcode}`}
+                            >
+                              {isCopied ? (
+                                <>
+                                  <Check className="w-3 h-3 shrink-0 text-emerald-600" />
+                                  <span className="font-sans text-[11px] font-bold">คัดลอกแล้ว</span>
+                                </>
+                              ) : (
+                                <>
+                                  <span>{item.tmtcode}</span>
+                                  <Copy className="w-3 h-3 opacity-50 group-hover:opacity-100 shrink-0" />
+                                </>
+                              )}
+                            </button>
+                          );
+                        })() : (
                           <span className="text-slate-300 font-mono text-xs">-</span>
                         )}
                       </td>
 
-                      {/* 5. drugcode24 รหัสยา 24 หลัก */}
-                      <td className={`${currentDensity.cellPadding} align-middle overflow-hidden`} style={{ width: '135px', minWidth: '130px' }}>
-                        {(item.drugcode24 || item.didstandard) ? (
-                          <div 
-                            className={`font-mono ${currentDensity.badge} font-semibold text-slate-800 bg-slate-50 border border-slate-200 px-1.5 py-0.5 rounded select-all break-all leading-tight hover:bg-white transition-colors`}
-                            title={`รหัสมาตรฐาน 24 หลัก: ${item.drugcode24 || item.didstandard}`}
-                          >
-                            {item.drugcode24 || item.didstandard}
-                          </div>
-                        ) : (
+                      {/* 5. drugcode24 รหัสยา 24 หลัก (คลิกคัดลอกได้ทันที) */}
+                      <td className={`${currentDensity.cellPadding} align-middle overflow-hidden`} style={{ width: '145px', minWidth: '140px' }}>
+                        {(item.drugcode24 || item.didstandard) ? (() => {
+                          const code24 = item.drugcode24 || item.didstandard;
+                          const c24Key = `c24:${item.drugcode}`;
+                          const isCopied = copiedCodeKey === c24Key;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCode(code24, c24Key)}
+                              className={`w-full text-left group inline-flex items-center justify-between gap-1 font-mono ${currentDensity.badge} font-semibold px-1.5 py-0.5 rounded border transition-all cursor-pointer ${
+                                isCopied
+                                  ? 'bg-emerald-100 text-emerald-800 border-emerald-400'
+                                  : 'text-slate-800 bg-slate-50 border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/40'
+                              }`}
+                              title={`คลิกเพื่อคัดลอกรหัสมาตรฐาน 24 หลัก: ${code24}`}
+                            >
+                              {isCopied ? (
+                                <span className="inline-flex items-center gap-1 font-sans text-[11px] font-bold text-emerald-700 py-0.5">
+                                  <Check className="w-3.5 h-3.5 shrink-0" />
+                                  <span>คัดลอกรหัส 24 หลักแล้ว</span>
+                                </span>
+                              ) : (
+                                <>
+                                  <span className="break-all leading-tight">{code24}</span>
+                                  <Copy className="w-3 h-3 text-slate-400 group-hover:text-emerald-600 shrink-0" />
+                                </>
+                              )}
+                            </button>
+                          );
+                        })() : (
                           <span className="text-slate-300 font-mono text-xs">-</span>
                         )}
                       </td>
@@ -1716,7 +1805,7 @@ export default function DashboardView({
                         className={`${currentDensity.cellPadding} text-right align-middle whitespace-nowrap overflow-hidden ${
                           item.mainStoreBalance < 0 ? 'text-rose-700 bg-rose-50/60' : 'text-slate-900 bg-slate-50/30'
                         }`}
-                        style={{ width: '130px', minWidth: '125px' }}
+                        style={{ width: '145px', minWidth: '140px' }}
                         title={
                           item.conversionFactor > 1
                             ? `📦 คลังยาใน: ${(item.mainStoreBalance || 0).toLocaleString()} ${item.mainStoreUnit || 'กระปุก'} (= ${((item.mainStoreBalance || 0) * item.conversionFactor).toLocaleString()} ${item.counterUnit || 'ตลับ'})\n${item.hasSubstockTransfers ? `🏥 หน้าเคาน์เตอร์ (ตั้งแต่ ${item.firstSubstockDate}): ${(item.counterBalance || 0).toLocaleString()} ${item.counterUnit || 'ตลับ'}` : `🏥 หน้าเคาน์เตอร์: ยังไม่เบิกคลังใน (จ่ายยาเก่าไป ${(item.dispensedBeforeTransfer || 0).toLocaleString()} ${item.counterUnit || 'ตลับ'})`}`
@@ -1731,23 +1820,23 @@ export default function DashboardView({
                           <span className={`font-mono font-black ${currentDensity.numText} ${item.mainStoreBalance < 0 ? 'text-rose-700' : 'text-slate-900'}`}>
                             {(item.mainStoreBalance || 0).toLocaleString()}
                           </span>
-                          <span className={`font-normal text-slate-500 ml-0.5 ${currentDensity.badge}`}>
+                          <span className={`font-['Noto_Sans_Thai',sans-serif] font-medium text-slate-600 ml-0.5 ${currentDensity.counterSubText}`}>
                             {item.conversionFactor > 1 ? (item.mainStoreUnit || 'กระปุก') : item.drugunit}
                           </span>
                         </div>
                         {item.hasSubstockTransfers ? (
-                          <div className="text-[9.5px] font-mono leading-tight mt-0.5">
-                            <span className={`font-bold ${(item.counterBalance || 0) < 0 ? 'text-rose-600' : 'text-blue-700'}`} title="คงเหลือที่จุดจ่ายยาหน้าเคาน์เตอร์">
-                              เคาน์เตอร์: {(item.counterBalance || 0).toLocaleString()} {item.conversionFactor > 1 ? (item.counterUnit || 'ตลับ') : item.drugunit}
+                          <div className={`${currentDensity.counterSubText} font-['Noto_Sans_Thai',sans-serif] leading-snug mt-0.5`}>
+                            <span className={`font-semibold ${(item.counterBalance || 0) < 0 ? 'text-rose-600' : 'text-blue-700'}`} title="คงเหลือที่จุดจ่ายยาหน้าเคาน์เตอร์">
+                              เคาน์เตอร์: <span className="tabular-nums font-bold">{(item.counterBalance || 0).toLocaleString()}</span> {item.conversionFactor > 1 ? (item.counterUnit || 'ตลับ') : item.drugunit}
                             </span>
                           </div>
                         ) : item.conversionFactor > 1 ? (
-                          <div className="text-[9.5px] font-mono leading-tight mt-0.5 text-purple-700 font-semibold">
-                            (= {((item.mainStoreBalance || 0) * item.conversionFactor).toLocaleString()} {item.counterUnit || 'ตลับ'})
+                          <div className={`${currentDensity.counterSubText} font-['Noto_Sans_Thai',sans-serif] leading-snug mt-0.5 text-purple-700 font-semibold`}>
+                            (= <span className="tabular-nums font-bold">{((item.mainStoreBalance || 0) * item.conversionFactor).toLocaleString()}</span> {item.counterUnit || 'ตลับ'})
                           </div>
                         ) : item.dispensedBeforeTransfer > 0 ? (
-                          <div className="text-[9px] leading-tight mt-0.5 text-amber-700 font-medium" title="ยอดจ่ายผู้ป่วยใน JHCIS ก่อนเบิกคลังใน (ใช้ยาเก่าหน้าเคาน์เตอร์)">
-                            ยาเก่าเคาน์เตอร์ -{item.dispensedBeforeTransfer.toLocaleString()}
+                          <div className={`${currentDensity.counterSubText} font-['Noto_Sans_Thai',sans-serif] leading-snug mt-0.5 text-amber-700 font-medium`} title="ยอดจ่ายผู้ป่วยใน JHCIS ก่อนเบิกคลังใน (ใช้ยาเก่าหน้าเคาน์เตอร์)">
+                            ยาเก่าเคาน์เตอร์ <span className="tabular-nums font-bold">-{item.dispensedBeforeTransfer.toLocaleString()}</span>
                           </div>
                         ) : null}
                       </td>
@@ -1777,12 +1866,12 @@ export default function DashboardView({
                         </div>
                       </td>
 
-                      {/* 11. Actions: Stock Card & View Patients & Quick Count */}
-                      <td className={`${currentDensity.cellPadding} text-center align-middle`} style={{ width: '235px', minWidth: '235px' }}>
-                        <div className="flex items-center justify-center gap-1 flex-nowrap pr-1">
+                      {/* 11. Actions: Grid 2x2 (บน 2 ล่าง 2) ช่วยลดความกว้างตาราง */}
+                      <td className={`${currentDensity.cellPadding} text-center align-middle`} style={{ width: '142px', minWidth: '142px' }}>
+                        <div className="grid grid-cols-2 gap-1 w-full max-w-[134px] mx-auto">
                           <button
                             onClick={() => handleOpenQuickCount(item)}
-                            className={`inline-flex items-center space-x-0.5 ${currentDensity.actionBtn} rounded font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer shrink-0 ${
+                            className={`w-full inline-flex items-center justify-center space-x-0.5 ${currentDensity.actionBtn} rounded font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer ${
                               item.isCounted
                                 ? 'border border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
                                 : 'border border-teal-300 bg-teal-50/70 text-teal-800 hover:bg-teal-100'
@@ -1795,7 +1884,7 @@ export default function DashboardView({
 
                           <button
                             onClick={() => onOpenPatientDispense(item.drugcode, item.drugname, dateRange)}
-                            className={`inline-flex items-center space-x-0.5 ${currentDensity.actionBtn} rounded border border-blue-300 bg-blue-50/70 hover:bg-blue-100 text-blue-800 font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer shrink-0`}
+                            className={`w-full inline-flex items-center justify-center space-x-0.5 ${currentDensity.actionBtn} rounded border border-blue-300 bg-blue-50/70 hover:bg-blue-100 text-blue-800 font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer`}
                             title="ดูรายชื่อคนไข้ที่รับยานี้ และรหัสโรคที่วินิจฉัย"
                           >
                             <Users className={`${currentDensity.actionIcon} shrink-0`} />
@@ -1805,7 +1894,7 @@ export default function DashboardView({
                           {onOpenSubstockQr && (
                             <button
                               onClick={() => onOpenSubstockQr(item.drugcode)}
-                              className={`inline-flex items-center space-x-0.5 ${currentDensity.actionBtn} rounded border border-indigo-300 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-800 font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer shrink-0`}
+                              className={`w-full inline-flex items-center justify-center space-x-0.5 ${currentDensity.actionBtn} rounded border border-indigo-300 bg-indigo-50/80 hover:bg-indigo-100 text-indigo-800 font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer`}
                               title="สแกน/เบิกยานี้ออกจากคลังยาในไปไว้ที่หน้าเคาน์เตอร์ (พร้อมดู Lot/Exp และ QR Code)"
                             >
                               <QrCode className={`${currentDensity.actionIcon} text-indigo-600 shrink-0`} />
@@ -1815,7 +1904,7 @@ export default function DashboardView({
 
                           <button
                             onClick={() => onOpenStockCard(item.drugcode, dateRange)}
-                            className={`inline-flex items-center space-x-0.5 ${currentDensity.actionBtn} rounded border border-slate-300 hover:border-emerald-400 bg-white hover:bg-emerald-50 text-slate-800 hover:text-emerald-800 font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer shrink-0`}
+                            className={`w-full inline-flex items-center justify-center space-x-0.5 ${currentDensity.actionBtn} rounded border border-slate-300 hover:border-emerald-400 bg-white hover:bg-emerald-50 text-slate-800 hover:text-emerald-800 font-bold transition-all shadow-2xs whitespace-nowrap cursor-pointer`}
                             title="เปิดดูบัญชีคุมคลังยา (Stock Card)"
                           >
                             <FileText className={`${currentDensity.actionIcon} text-emerald-600 shrink-0`} />
