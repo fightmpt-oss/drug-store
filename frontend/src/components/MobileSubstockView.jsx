@@ -446,7 +446,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
   };
 
   return (
-    <div className="h-[100dvh] max-h-[100dvh] w-full bg-slate-100 flex flex-col justify-between text-slate-900 overflow-hidden select-none font-['Noto_Sans_Thai',sans-serif] noto-sans-thai">
+    <div className="min-h-[100dvh] w-full bg-slate-100 flex flex-col text-slate-900 overflow-x-hidden select-none font-['Noto_Sans_Thai',sans-serif] noto-sans-thai">
       <canvas ref={canvasRef} className="hidden" />
       <input
         ref={fileInputRef}
@@ -457,39 +457,37 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
         className="hidden"
       />
 
-      {/* Top Mobile App Bar (Compact, Fixed Height ~48px) */}
-      <header className="bg-emerald-700 text-white px-3 sm:px-4 py-2.5 shrink-0 shadow-sm z-30">
-        <div className="flex items-center justify-between">
-          <div className="flex items-center space-x-2">
-            <div className="w-7 h-7 rounded-lg bg-white/20 flex items-center justify-center font-bold">
+      {/* Top Mobile App Bar (Sticky, compact, never wraps Thai title on narrow Android screens) */}
+      <header className="sticky top-0 bg-emerald-700 text-white px-3 sm:px-4 py-2 shrink-0 shadow-sm z-30">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center space-x-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-white/20 flex items-center justify-center font-bold shrink-0">
               <Pill className="w-4 h-4 text-white" />
             </div>
-            <div>
-              <div className="font-extrabold text-sm sm:text-base leading-tight flex items-center gap-1.5">
-                <span>เบิกยาคลังใน</span>
-                <span className="text-[11px] bg-emerald-500 text-white px-1.5 py-0.2 rounded font-bold">รพ.สต.</span>
-              </div>
+            <div className="font-extrabold text-sm sm:text-base leading-tight flex items-center gap-1.5 whitespace-nowrap">
+              <span>เบิกยาคลังใน</span>
+              <span className="hidden sm:inline-block text-[11px] bg-emerald-500 text-white px-1.5 py-0.2 rounded font-bold">รพ.สต.</span>
             </div>
           </div>
 
-          <div className="flex items-center space-x-1.5">
+          <div className="flex items-center space-x-1.5 shrink-0">
             {drugInfo && drugInfo.drug ? (
               <button
                 type="button"
                 onClick={handleClearDrug}
-                className="px-2.5 py-1 bg-white/20 hover:bg-white/30 text-white rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer active:scale-95 transition-transform"
+                className="px-2 py-1 sm:px-2.5 bg-white/20 hover:bg-white/30 text-white rounded-lg text-[11px] sm:text-xs font-bold flex items-center space-x-1 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
                 title="สลับไปสแกนยาตัวอื่น"
               >
-                <Camera className="w-3.5 h-3.5" />
+                <Camera className="w-3.5 h-3.5 shrink-0" />
                 <span>สแกนยาอื่น</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={startCamera}
-                className="px-2.5 py-1 bg-white text-emerald-800 rounded-lg text-xs font-bold flex items-center space-x-1 shadow-xs cursor-pointer active:scale-95 transition-transform"
+                className="px-2 py-1 sm:px-2.5 bg-white text-emerald-800 rounded-lg text-[11px] sm:text-xs font-bold flex items-center space-x-1 shadow-xs whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
               >
-                <Camera className="w-3.5 h-3.5" />
+                <Camera className="w-3.5 h-3.5 shrink-0" />
                 <span>สแกน</span>
               </button>
             )}
@@ -497,10 +495,10 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
               <button
                 type="button"
                 onClick={onExitMobileMode}
-                className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer active:scale-95 transition-transform"
+                className="px-2 py-1 sm:px-2.5 bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-lg text-[11px] sm:text-xs font-bold flex items-center space-x-1 whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
                 title="กลับไปหน้าหลักระบบคลังยา (Dashboard)"
               >
-                <Home className="w-3.5 h-3.5" />
+                <Home className="w-3.5 h-3.5 shrink-0" />
                 <span>หน้าหลัก</span>
               </button>
             )}
@@ -508,8 +506,8 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
         </div>
       </header>
 
-      {/* Main Content Area (Strictly Fits Viewport Height - Zero Scroll) */}
-      <main className="flex-1 p-2.5 sm:p-3.5 max-w-lg mx-auto w-full flex flex-col justify-between overflow-hidden min-h-0">
+      {/* Main Content Area (Scrollable cleanly on any phone height) */}
+      <main className="flex-1 p-2.5 sm:p-3.5 pb-6 max-w-lg mx-auto w-full flex flex-col gap-2.5">
         
         {/* Error Alert */}
         {error && (
@@ -612,8 +610,8 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
           const presetVals = (isRepackaged || isFloorStock) ? [1, 2, 3, 5] : [10, 50, 100, 250, 500];
 
           return (
-          /* 2. Drug Requisition Screen (Strictly Fits in Viewport - Zero Scroll) */
-          <div className="flex-1 flex flex-col justify-between gap-2 sm:gap-2.5 min-h-0">
+          /* 2. Drug Requisition Screen (Responsive layout — never clips bottom button) */
+          <div className="flex flex-col gap-2.5">
             
             {/* Card 1: Drug Info & Dual Balances */}
             <div className="bg-white rounded-2xl p-3 sm:p-3.5 border border-slate-200 shadow-2xs space-y-2 shrink-0">
@@ -663,7 +661,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
               {/* 2 Big Stock Comparison Boxes */}
               <div className="grid grid-cols-2 gap-2 pt-0.5">
                 <div className="p-2 rounded-xl bg-emerald-50 border-2 border-emerald-300 text-center">
-                  <div className="text-xs font-bold text-emerald-800">📦 คลังใน (เหลือเบิก)</div>
+                  <div className="text-[11px] sm:text-xs font-bold text-emerald-800 leading-tight">📦 คลังใน (เหลือเบิก)</div>
                   <div className="text-lg sm:text-xl font-black text-emerald-950 font-mono mt-0.5">
                     {(drugInfo.hybridSummary?.mainStoreBalance ?? 0).toLocaleString()} <span className="text-xs font-semibold text-emerald-700">{mainUnit}</span>
                   </div>
@@ -675,7 +673,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                 </div>
 
                 <div className="p-2 rounded-xl bg-blue-50 border-2 border-blue-300 text-center">
-                  <div className="text-xs font-bold text-blue-800">💊 เคาน์เตอร์พร้อมจ่าย</div>
+                  <div className="text-[11px] sm:text-xs font-bold text-blue-800 leading-tight">💊 เคาน์เตอร์พร้อมจ่าย</div>
                   <div className="text-lg sm:text-xl font-black text-blue-950 font-mono mt-0.5">
                     {(drugInfo.hybridSummary?.counterBalance ?? 0).toLocaleString()} <span className="text-xs font-semibold text-blue-700">{counterUnit}</span>
                   </div>
@@ -709,10 +707,10 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
             </div>
 
             {/* Card 2: Lot & Amount Form */}
-            <form onSubmit={handleWithdraw} className="bg-white rounded-2xl p-3 sm:p-3.5 border-2 border-emerald-500/70 shadow-sm flex flex-col justify-between gap-2.5 flex-1 min-h-0">
+            <form onSubmit={handleWithdraw} className="bg-white rounded-2xl p-3 sm:p-3.5 border-2 border-emerald-500/70 shadow-sm flex flex-col gap-3">
               
-              {/* Lot Selector (Native Dropdown — Compact, avoids scrolling) */}
-              <div className="space-y-1 shrink-0">
+              {/* Lot Selector (Tappable Cards — shows full Lot, Expiry & Remaining without clipping) */}
+              <div className="space-y-1.5">
                 <div className="flex justify-between items-center text-xs font-extrabold text-slate-800">
                   <span className="flex items-center gap-1">
                     <Layers className="w-3.5 h-3.5 text-emerald-600" />
@@ -729,41 +727,63 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                     placeholder="ระบุเลข Lot..."
                     className="w-full px-3 py-1.5 border border-slate-300 rounded-lg text-xs font-mono font-bold"
                   />
-                ) : drugInfo.mainStoreLots.length === 1 ? (
-                  <div className="p-2 bg-emerald-50/70 border border-emerald-200 rounded-xl flex items-center justify-between text-xs">
-                    <div className="font-mono font-extrabold text-slate-900">
-                      Lot: {drugInfo.mainStoreLots[0].lotno} <span className="text-slate-500 font-normal">(exp: {drugInfo.mainStoreLots[0].dateexpire || 'ไม่ระบุ'})</span>
-                    </div>
-                    <div className="font-mono font-black text-emerald-700">
-                      เหลือ {Number(drugInfo.mainStoreLots[0].remaining || 0).toLocaleString()} {mainUnit}
-                    </div>
-                  </div>
                 ) : (
-                  <select
-                    value={`${selectedLot}__${normalizeExpVal(selectedExp)}`}
-                    onChange={(e) => {
-                      const [lotVal, expVal] = e.target.value.split('__');
-                      const lot = drugInfo.mainStoreLots.find(
-                        l => l.lotno === lotVal && normalizeExpVal(l.dateexpire) === (expVal || '')
-                      ) || drugInfo.mainStoreLots.find(l => l.lotno === lotVal);
-                      if (lot) {
-                        setSelectedLot(lot.lotno || 'N/A');
-                        setSelectedExp(normalizeExpVal(lot.dateexpire));
-                      }
-                    }}
-                    className="w-full py-2 px-3 bg-slate-50 border border-emerald-300 rounded-xl text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-                  >
+                  <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
                     {drugInfo.mainStoreLots.map((l, i) => {
                       const expNorm = normalizeExpVal(l.dateexpire);
                       const rem = Number(l.remaining || 0);
+                      const initAmt = Number(l.initialAmount ?? l.amount ?? l.remaining ?? 0);
                       const optDisabled = rem <= 0 && hasAnyStockLot;
+                      const isSelected = selectedLot === (l.lotno || 'N/A') && normalizeExpVal(selectedExp) === expNorm;
+                      const firstAvailableIdx = drugInfo.mainStoreLots.findIndex(x => Number(x.remaining || 0) > 0);
+                      const isFefoRecommended = i === firstAvailableIdx && rem > 0;
                       return (
-                        <option key={`${l.lotno}_${expNorm}_${i}`} value={`${l.lotno}__${expNorm}`} disabled={optDisabled}>
-                          Lot {l.lotno} ({rem <= 0 ? 'หมดแล้ว' : `เหลือ ${rem.toLocaleString()} ${mainUnit}`} - exp: {l.dateexpire || 'ไม่ระบุ'})
-                        </option>
+                        <button
+                          key={`${l.lotno}_${expNorm}_${i}`}
+                          type="button"
+                          disabled={optDisabled}
+                          onClick={() => {
+                            setSelectedLot(l.lotno || 'N/A');
+                            setSelectedExp(expNorm);
+                          }}
+                          className={`w-full text-left p-2.5 rounded-xl border transition-all flex flex-col gap-1 ${
+                            optDisabled
+                              ? 'opacity-50 cursor-not-allowed bg-slate-50 border-slate-200'
+                              : isSelected
+                                ? 'border-emerald-500 bg-emerald-50/80 ring-1 ring-emerald-400 cursor-pointer'
+                                : 'border-slate-200 bg-white hover:border-emerald-300 cursor-pointer'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 min-w-0 flex-wrap">
+                              <span className={`w-3.5 h-3.5 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                                isSelected ? 'border-emerald-600 bg-emerald-600' : 'border-slate-300 bg-white'
+                              }`}>
+                                {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                              </span>
+                              <span className="font-mono text-xs sm:text-sm font-extrabold text-slate-900 break-all">
+                                Lot {l.lotno || 'N/A'}
+                              </span>
+                              {isFefoRecommended && (
+                                <span className="text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.2 rounded">
+                                  แนะนำ FEFO
+                                </span>
+                              )}
+                            </div>
+                            <span className={`text-xs font-mono font-black whitespace-nowrap shrink-0 ${
+                              rem <= 0 ? 'text-rose-600' : 'text-emerald-700'
+                            }`}>
+                              {rem <= 0 ? 'หมดแล้ว' : `เหลือ ${rem.toLocaleString()} ${mainUnit}`}
+                            </span>
+                          </div>
+                          <div className="flex items-center justify-between text-[11px] text-slate-500 pl-5 gap-2">
+                            <span>หมดอายุ: <strong className="font-mono text-slate-700">{l.dateexpire || 'ไม่ระบุ'}</strong></span>
+                            <span className="font-mono whitespace-nowrap shrink-0">ตั้งต้น {initAmt.toLocaleString()}</span>
+                          </div>
+                        </button>
                       );
                     })}
-                  </select>
+                  </div>
                 )}
               </div>
 
@@ -811,7 +831,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                   )}
                 </div>
 
-                {/* Big Input Number */}
+                {/* Big Input Number (compact sans-serif placeholder so Thai hint never clips) */}
                 <input
                   type="number"
                   inputMode="numeric"
@@ -821,8 +841,8 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                   disabled={isOutOfStock}
                   value={withdrawAmount}
                   onChange={(e) => setWithdrawAmount(e.target.value)}
-                  placeholder={isOutOfStock ? `คลังใน/Lot หมดแล้ว (0 ${mainUnit})` : `ระบุจำนวน (สูงสุด ${maxAllowed.toLocaleString()} ${mainUnit})...`}
-                  className={`w-full px-3 py-2 border-2 rounded-xl text-2xl sm:text-3xl font-mono font-black focus:outline-none text-center ${
+                  placeholder={isOutOfStock ? 'หมดคลัง (0)' : `กรอกจำนวน (ไม่เกิน ${maxAllowed.toLocaleString()} ${mainUnit})`}
+                  className={`w-full px-3 py-2.5 border-2 rounded-xl text-2xl font-mono font-extrabold tabular-nums tracking-normal focus:outline-none text-center placeholder:font-sans placeholder:text-sm placeholder:font-medium placeholder:tracking-normal placeholder:text-slate-400 ${
                     isOutOfStock
                       ? 'border-slate-300 bg-slate-100 text-slate-400 cursor-not-allowed'
                       : isExceeding
@@ -859,9 +879,9 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                 <button
                   type="submit"
                   disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate}
-                  className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl font-extrabold text-base shadow-md active:scale-98 transition-all cursor-pointer flex items-center justify-center space-x-2"
+                  className="w-full py-3.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl font-extrabold text-sm sm:text-base leading-snug shadow-md active:scale-98 transition-all cursor-pointer flex items-center justify-center space-x-2"
                 >
-                  <Check className="w-5 h-5" />
+                  <Check className="w-5 h-5 shrink-0" />
                   <span>
                     {submitting ? 'กำลังบันทึกตัดคลังยาใน...' : `ยืนยันเบิกออกไปเคาน์เตอร์ (ตัดคลังใน ${withdrawAmount ? `${withdrawAmount} ${mainUnit}` : ''})`}
                   </span>
@@ -873,7 +893,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
         })() : (
           
           /* 3. Initial Scan Screen (Works smoothly on both iPhone & Android) */
-          <div className="flex-1 flex flex-col justify-between gap-2.5 min-h-0">
+          <div className="flex-1 flex flex-col gap-3">
             {/* Guide Card */}
             <div className="bg-white rounded-2xl p-4 sm:p-5 border border-slate-200 shadow-sm text-center space-y-3 shrink-0">
               <div className="w-14 h-14 rounded-2xl bg-emerald-50 border-2 border-emerald-500/40 text-emerald-600 flex items-center justify-center mx-auto shadow-2xs">
