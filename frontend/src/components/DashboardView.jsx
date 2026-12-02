@@ -2038,11 +2038,11 @@ export default function DashboardView({
                         <div>
                           <label className="block text-[11px] font-bold text-slate-700 mb-0.5">วันหมดอายุ</label>
                           <input
-                            type="text"
-                            placeholder="YYYY-MM-DD"
-                            value={lot.dateexpire}
+                            type="date"
+                            value={/^\d{4}-\d{2}-\d{2}/.test(String(lot.dateexpire || '')) ? String(lot.dateexpire).slice(0, 10) : ''}
                             onChange={(e) => handleQuickLotChange(idx, 'dateexpire', e.target.value)}
-                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white focus:outline-emerald-500"
+                            onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch (err) {} }}
+                            className="w-full px-2.5 py-1.5 border border-slate-200 rounded-lg text-xs font-mono bg-white focus:outline-emerald-500 cursor-pointer"
                           />
                         </div>
                         <div>

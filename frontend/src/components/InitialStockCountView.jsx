@@ -44,6 +44,11 @@ function getFiscalYearStartDate() {
   return `${fyStartYear}-10-01`;
 }
 
+function toDateInputValue(val) {
+  const s = String(val || '').trim();
+  return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : '';
+}
+
 export default function InitialStockCountView({ user, onCountUpdated }) {
   const [loading, setLoading] = useState(true);
   const [drugs, setDrugs] = useState([]);
@@ -1278,7 +1283,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                       จำนวนที่นับได้จริง *
                     </th>
                     <th className="py-2.5 px-2 w-28 text-center bg-slate-100">รุ่นผลิต (Lot)</th>
-                    <th className="py-2.5 px-2 w-28 text-center bg-slate-100">วันหมดอายุ</th>
+                    <th className="py-2.5 px-2 w-36 min-w-[138px] text-center bg-slate-100">วันหมดอายุ</th>
                     <th className="py-2.5 px-2 w-20 text-right bg-slate-100">ทุน/หน่วย</th>
                     <th className="py-2.5 px-2 w-28 text-center bg-slate-100">สถานะนับ</th>
                     <th className="py-2.5 px-2 w-28 text-center no-print bg-slate-100">จัดการ</th>
@@ -1415,14 +1420,14 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                           {/* วันหมดอายุ */}
                           <td className="py-1.5 px-1.5 align-middle">
                             <input
-                              type="text"
-                              placeholder="YYYY-MM-DD"
-                              value={displayExp}
+                              type="date"
+                              value={toDateInputValue(displayExp)}
                               onChange={(e) => handleGridInputChange(drug.drugcode, 'dateexpire', e.target.value)}
+                              onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch (err) {} }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter') handleSaveGridRow(drug);
                               }}
-                              className="w-full text-center px-1.5 py-1 font-mono text-[11px] rounded border border-slate-200 bg-white focus:outline-emerald-500 shadow-2xs"
+                              className="w-full px-1.5 py-1 font-mono text-[11px] rounded border border-slate-200 bg-white focus:outline-emerald-500 shadow-2xs cursor-pointer"
                             />
                           </td>
 
@@ -1642,7 +1647,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                         <tr>
                           <th className="py-2 px-2.5 w-10 text-center">#</th>
                           <th className="py-2 px-2.5 min-w-[130px]">เลขที่ Lot / รุ่นผลิต</th>
-                          <th className="py-2 px-2.5 w-32">วันหมดอายุ (YYYY-MM-DD)</th>
+                          <th className="py-2 px-2.5 w-40">วันหมดอายุ</th>
                           <th className="py-2 px-2.5 w-32 text-right bg-emerald-50 text-emerald-900">
                             จำนวนที่นับได้จริง *
                           </th>
@@ -1667,11 +1672,11 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                             </td>
                             <td className="py-1.5 px-2">
                               <input
-                                type="text"
-                                placeholder="YYYY-MM-DD"
-                                value={lot.dateexpire}
+                                type="date"
+                                value={toDateInputValue(lot.dateexpire)}
                                 onChange={(e) => handleLotChangeInSingle(idx, 'dateexpire', e.target.value)}
-                                className="w-full px-2 py-1 border border-slate-200 rounded text-xs font-mono focus:outline-emerald-500"
+                                onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch (err) {} }}
+                                className="w-full px-2 py-1 border border-slate-200 rounded text-xs font-mono bg-white focus:outline-emerald-500 cursor-pointer"
                               />
                             </td>
                             <td className="py-1.5 px-2 bg-emerald-50/30">
@@ -2650,9 +2655,9 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                 <div className="grid grid-cols-12 gap-2 text-[11px] font-bold text-slate-600 px-1">
                   <span className="col-span-1 text-center">#</span>
                   <span className="col-span-3">เลข Lot</span>
-                  <span className="col-span-3">วันหมดอายุ</span>
+                  <span className="col-span-4">วันหมดอายุ</span>
                   <span className="col-span-3 text-right">จำนวนที่นับได้ *</span>
-                  <span className="col-span-2 text-center">จัดการ</span>
+                  <span className="col-span-1 text-center">ลบ</span>
                 </div>
 
                 <div className="space-y-2 max-h-[280px] overflow-y-auto p-1">
@@ -2670,13 +2675,13 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                           className="w-full px-2 py-1 border border-slate-200 rounded text-xs font-mono focus:outline-emerald-500"
                         />
                       </div>
-                      <div className="col-span-3">
+                      <div className="col-span-4">
                         <input
-                          type="text"
-                          placeholder="YYYY-MM-DD"
-                          value={lot.dateexpire}
+                          type="date"
+                          value={toDateInputValue(lot.dateexpire)}
                           onChange={(e) => handleRowChangeInMultiLot(idx, 'dateexpire', e.target.value)}
-                          className="w-full px-2 py-1 border border-slate-200 rounded text-xs font-mono focus:outline-emerald-500"
+                          onClick={(e) => { try { e.currentTarget.showPicker?.(); } catch (err) {} }}
+                          className="w-full px-2 py-1 border border-slate-200 rounded text-xs font-mono bg-white focus:outline-emerald-500 cursor-pointer"
                         />
                       </div>
                       <div className="col-span-3">
@@ -2689,7 +2694,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
                           className="w-full px-2 py-1 border border-emerald-300 rounded text-xs text-right font-mono font-bold bg-emerald-50/30 focus:outline-emerald-500"
                         />
                       </div>
-                      <div className="col-span-2 text-center">
+                      <div className="col-span-1 text-center">
                         <button
                           type="button"
                           onClick={() => handleRemoveRowFromMultiLot(idx)}
