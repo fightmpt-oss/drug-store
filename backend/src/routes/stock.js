@@ -564,7 +564,11 @@ router.get('/substock/qrcodes', async (req, res) => {
 
       let qrDataUrl = '';
       try {
-        qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 180, margin: 1 });
+        qrDataUrl = await QRCode.toDataURL(qrPayload, {
+          width: 260,
+          margin: 2,
+          errorCorrectionLevel: 'M'
+        });
       } catch (e) {}
       return {
         drugcode: d.drugcode,

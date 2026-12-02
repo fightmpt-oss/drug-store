@@ -1299,10 +1299,15 @@ async function getDrugSubstockInfo(codeOrQr, startDate, endDate) {
     throw err;
   }
 
-  // รองรับทั้งรูปแบบ JHCIS-DRUG:422, URL ที่มี ?scan=422 หรือ ?drug=422, รหัสยา JHCIS, หรือรหัสยา รพ. (hosdrugcode)
+  // รองรับทั้งรูปแบบ JHCIS-DRUG:422, ลิงก์ /m/422 หรือ /substock/422, URL ที่มี ?scan=422 หรือ ?drug=422, รหัสยา JHCIS, หรือรหัสยา รพ.
   let cleanCode = raw;
   if (cleanCode.startsWith('JHCIS-DRUG:')) {
     cleanCode = cleanCode.replace('JHCIS-DRUG:', '').trim();
+  } else if (/\/(?:m|substock\/m|substock)\/([^/?#]+)/i.test(cleanCode)) {
+    const match = cleanCode.match(/\/(?:m|substock\/m|substock)\/([^/?#]+)/i);
+    if (match && match[1]) {
+      cleanCode = decodeURIComponent(match[1]).trim();
+    }
   } else if (cleanCode.includes('scan=') || cleanCode.includes('drug=')) {
     try {
       const u = new URL(cleanCode, 'http://localhost');
@@ -1347,10 +1352,19 @@ async function getDrugSubstockInfo(codeOrQr, startDate, endDate) {
 
   const card = await getStockCardDetail(targetDrug.drugcode, startDate, endDate, 'main_store');
   const QRCode = require('qrcode');
-  const qrPayload = `JHCIS-DRUG:${targetDrug.drugcode}`;
+  const { getLanAddresses } = require('./mobileTunnelService');
+  const port = Number(process.env.PORT) || Number(getConfig().appPort) || 5050;
+  const lanList = getLanAddresses(port);
+  const primaryLanUrl = lanList[0]?.url || `http://localhost:${port}`;
+  const legacyQrPayload = `JHCIS-DRUG:${targetDrug.drugcode}`;
+  const qrPayload = `${primaryLanUrl}/m/${encodeURIComponent(targetDrug.drugcode)}`;
   let qrDataUrl = '';
   try {
-    qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 220, margin: 1 });
+    qrDataUrl = await QRCode.toDataURL(qrPayload, {
+      width: 260,
+      margin: 2,
+      errorCorrectionLevel: 'M'
+    });
   } catch (e) {}
 
   const S = card.dateRange?.startDate;
@@ -1367,6 +1381,7 @@ async function getDrugSubstockInfo(codeOrQr, startDate, endDate) {
   return {
     drug: card.drug,
     qrPayload,
+    legacyQrPayload,
     qrDataUrl,
     countDate: countRecord ? countRecord.countDate : null,
     activityFrom,

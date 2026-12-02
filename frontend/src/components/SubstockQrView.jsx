@@ -101,6 +101,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
   const [qrSearch, setQrSearch] = useState('');
   const [onlyWithStock, setOnlyWithStock] = useState(false);
   const [qrFormat, setQrFormat] = useState('lan_url'); // 'lan_url' | 'standard'
+  const [enlargedQr, setEnlargedQr] = useState(null);
 
   // Transfer History state
   const [transfers, setTransfers] = useState([]);
@@ -877,10 +878,31 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     </div>
 
                     {drugInfo.qrDataUrl && (
-                      <div className="text-center shrink-0 bg-slate-50 p-2 rounded-xl border border-slate-200">
-                        <img src={drugInfo.qrDataUrl} alt="QR Code" className="w-16 h-16 mx-auto" />
-                        <span className="text-[10px] font-mono text-slate-500 block mt-0.5">{drugInfo.qrPayload}</span>
-                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setEnlargedQr({
+                          qrDataUrl: drugInfo.qrDataUrl,
+                          qrPayload: drugInfo.qrPayload,
+                          legacyQrPayload: drugInfo.legacyQrPayload,
+                          drugcode: drugInfo.drug.drugcode,
+                          drugname: drugInfo.drug.drugname
+                        })}
+                        title="คลิกขยาย QR Code ขนาดใหญ่เพื่อสแกนด้วย iPhone"
+                        className="text-center shrink-0 bg-slate-50 hover:bg-emerald-50/50 p-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:shadow-xs transition-all cursor-pointer group"
+                      >
+                        <img
+                          src={drugInfo.qrDataUrl}
+                          alt={`QR ${drugInfo.drug.drugcode}`}
+                          className="w-20 h-20 mx-auto"
+                          style={{ imageRendering: 'pixelated' }}
+                        />
+                        <span className="text-[10px] font-mono text-slate-600 block mt-0.5 font-bold">
+                          JHCIS: {drugInfo.drug.drugcode}
+                        </span>
+                        <span className="text-[10px] font-bold text-emerald-700 group-hover:underline block">
+                          คลิกขยายสแกน iPhone
+                        </span>
+                      </button>
                     )}
                   </div>
 
@@ -1407,7 +1429,25 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                   className="bg-white rounded-xl border border-slate-300 p-3 flex items-center gap-3 shadow-2xs break-inside-avoid"
                 >
                   {item.qrDataUrl && (
-                    <img src={item.qrDataUrl} alt={item.drugcode} className="w-20 h-20 shrink-0 border border-slate-100 rounded p-0.5" />
+                    <button
+                      type="button"
+                      onClick={() => setEnlargedQr({
+                        qrDataUrl: item.qrDataUrl,
+                        qrPayload: item.qrPayload,
+                        legacyQrPayload: `JHCIS-DRUG:${item.drugcode}`,
+                        drugcode: item.drugcode,
+                        drugname: item.drugname
+                      })}
+                      title="คลิกขยายใหญ่เพื่อสแกนด้วย iPhone"
+                      className="shrink-0 rounded-lg border border-slate-100 hover:border-emerald-400 p-0.5 bg-white hover:shadow-xs transition-all cursor-pointer"
+                    >
+                      <img
+                        src={item.qrDataUrl}
+                        alt={item.drugcode}
+                        className="w-20 h-20 block"
+                        style={{ imageRendering: 'pixelated' }}
+                      />
+                    </button>
                   )}
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex items-center gap-1 flex-wrap">
@@ -1638,6 +1678,75 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
               ) : (
                 <div className="text-center py-6 text-xs text-slate-500">
                   กำลังตรวจหา IP วงแลนของเครื่องคอมพิวเตอร์...
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* Modal ขยายใหญ่ QR Code สำหรับส่องกล้อง iPhone / Android             */}
+      {/* ===================================================================== */}
+      {enlargedQr && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          onClick={() => setEnlargedQr(null)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-sm w-full shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-900 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="min-w-0 pr-2">
+                <div className="text-[11px] font-mono text-emerald-300 font-bold">
+                  JHCIS: {enlargedQr.drugcode}
+                </div>
+                <div className="text-sm font-extrabold truncate">{enlargedQr.drugname}</div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEnlargedQr(null)}
+                className="p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-6 text-center space-y-4">
+              <div className="bg-white p-3 rounded-2xl border-2 border-emerald-500 inline-block shadow-sm">
+                <img
+                  src={enlargedQr.qrDataUrl}
+                  alt={`QR ${enlargedQr.drugcode}`}
+                  className="w-64 h-64 mx-auto"
+                  style={{ imageRendering: 'pixelated' }}
+                />
+              </div>
+
+              <div className="text-xs text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-xl p-3 font-semibold leading-relaxed">
+                📱 ใช้แอปกล้องปกติของ iPhone / Android ส่อง QR Code นี้เพื่อเปิดหน้าเบิกยาบนมือถือได้ทันที
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  readOnly
+                  value={enlargedQr.qrPayload || ''}
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 font-mono text-[11px] text-slate-700"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleCopyUrl(enlargedQr.qrPayload)}
+                  className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold shrink-0 flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedLink ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedLink ? 'คัดลอกแล้ว' : 'คัดลอก'}</span>
+                </button>
+              </div>
+
+              {enlargedQr.legacyQrPayload && (
+                <div className="text-[11px] text-slate-400 font-mono">
+                  รหัสเครื่องยิง 2D: {enlargedQr.legacyQrPayload}
                 </div>
               )}
             </div>

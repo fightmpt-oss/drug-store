@@ -809,6 +809,20 @@ async function run() {
     `receiveno=${manualImpRes.data?.receiveno}, bal=${preMainBal0005}->${postMainBal0005}, lotRem=${manualLotFound?.remaining}, maps=${mapPreManual.data?.data?.length}->${mapPostManual.data?.data?.length}`
   );
 
+  // ---------- 16b. QR LOOKUP BY LAN /m/:code URL & JHCIS-DRUG: CODE ----------
+  const qrUrlLookup = await api('GET', `/api/stock/substock/drug/${encodeURIComponent('http://192.168.1.253:5050/m/0005')}`, null, TOKEN);
+  const qrLegacyLookup = await api('GET', `/api/stock/substock/drug/${encodeURIComponent('JHCIS-DRUG:0005')}`, null, TOKEN);
+  log('QR LOOKUP: รองรับสแกนลิงก์ LAN (/m/0005) และ JHCIS-DRUG:0005 พร้อมคืน QR URL สำหรับ iPhone',
+    qrUrlLookup.status === 200 &&
+    qrUrlLookup.data?.data?.drug?.drugcode === '0005' &&
+    String(qrUrlLookup.data?.data?.qrPayload || '').includes('/m/0005') &&
+    qrUrlLookup.data?.data?.legacyQrPayload === 'JHCIS-DRUG:0005' &&
+    String(qrUrlLookup.data?.data?.qrDataUrl || '').startsWith('data:image/png;base64,') &&
+    qrLegacyLookup.status === 200 &&
+    qrLegacyLookup.data?.data?.drug?.drugcode === '0005',
+    `urlCode=${qrUrlLookup.data?.data?.drug?.drugcode}, payload=${qrUrlLookup.data?.data?.qrPayload}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

@@ -92,23 +92,21 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
 
   const parseDrugCodeFromUrlOrText = (raw) => {
     if (!raw) return '';
-    let code = raw.trim();
-    if (code.startsWith('JHCIS-DRUG:')) {
-      code = code.replace('JHCIS-DRUG:', '').trim();
-    } else if (code.includes('/m/')) {
-      code = code.split('/m/')[1]?.split('?')[0] || code;
-    } else if (code.includes('scan=')) {
+    let code = String(raw).trim();
+    if (/^JHCIS-DRUG:/i.test(code)) {
+      code = code.replace(/^JHCIS-DRUG:/i, '').trim();
+    } else if (/\/(?:m|substock\/m|substock)\/([^/?#]+)/i.test(code)) {
+      const m = code.match(/\/(?:m|substock\/m|substock)\/([^/?#]+)/i);
+      if (m && m[1]) {
+        try { code = decodeURIComponent(m[1]).trim(); } catch (e) { code = m[1].trim(); }
+      }
+    } else if (code.includes('scan=') || code.includes('drug=')) {
       try {
-        const u = new URL(code);
-        code = u.searchParams.get('scan') || code;
-      } catch (e) {}
-    } else if (code.includes('drug=')) {
-      try {
-        const u = new URL(code);
-        code = u.searchParams.get('drug') || code;
+        const u = new URL(code, 'http://localhost');
+        code = (u.searchParams.get('scan') || u.searchParams.get('drug') || code).trim();
       } catch (e) {}
     }
-    return code;
+    return code.replace(/^JHCIS-DRUG:/i, '').replace(/\/+$/, '').trim();
   };
 
   const loadDrug = async (code) => {
@@ -314,105 +312,136 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
     setShowScanner(false);
   };
 
-  // ระบบถอดรหัสภาพถ่ายขั้นสูง (Multi-Engine: BarcodeDetector + Multi-scale jsQR + Center Crop)
-  // แก้ปัญหาถ่ายรูปแล้วอ่าน QR Code ไม่ได้ 100% ทั้งบน iPhone และ Android
+  // ระบบถอดรหัสภาพถ่ายขั้นสูง (Multi-Engine: BarcodeDetector + Multi-scale jsQR + High-Contrast Center Crop)
+  // ใช้ ObjectURL แทน Base64 เพื่อป้องกัน iOS Safari หน่วยความจำเต็ม และดัก onerror ชัดเจน
+  const tryDecodeCanvas = (canvas, enhanceContrast = false) => {
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+    if (enhanceContrast) {
+      const d = imgData.data;
+      let minL = 255;
+      let maxL = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        if (lum < minL) minL = lum;
+        if (lum > maxL) maxL = lum;
+      }
+      const range = Math.max(1, maxL - minL);
+      for (let i = 0; i < d.length; i += 4) {
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const stretched = ((lum - minL) * 255) / range;
+        const val = stretched < 118 ? 0 : stretched > 142 ? 255 : stretched;
+        d[i] = val;
+        d[i + 1] = val;
+        d[i + 2] = val;
+      }
+    }
+    const res = jsQR(imgData.data, imgData.width, imgData.height, {
+      inversionAttempts: 'attemptBoth'
+    });
+    return res && res.data ? res.data : null;
+  };
+
   const handlePhotoScan = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
     setDecodingPhoto(true);
     setError(null);
 
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onload = async () => {
-        try {
-          let decodedRaw = null;
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
 
-          // ขั้นที่ 1: ใช้ Native BarcodeDetector ของเครื่อง (Android Chrome / iOS Safari รุ่นใหม่)
-          if ('BarcodeDetector' in window) {
-            try {
-              const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-              const barcodes = await detector.detect(img);
-              if (barcodes.length > 0 && barcodes[0].rawValue) {
-                decodedRaw = barcodes[0].rawValue;
-              }
-            } catch (e) {}
-          }
-
-          // ขั้นที่ 2: Multi-scale jsQR (ทดสอบหลายขนาดความละเอียด: 1000px, 640px, 1400px)
-          if (!decodedRaw) {
-            const testSizes = [1000, 640, 1400];
-            for (const maxDim of testSizes) {
-              let w = img.width;
-              let h = img.height;
-              if (w > maxDim || h > maxDim) {
-                if (w > h) {
-                  h = Math.round((h * maxDim) / w);
-                  w = maxDim;
-                } else {
-                  w = Math.round((w * maxDim) / h);
-                  h = maxDim;
-                }
-              }
-              const canvas = document.createElement('canvas');
-              canvas.width = w;
-              canvas.height = h;
-              const ctx = canvas.getContext('2d', { willReadFrequently: true });
-              ctx.drawImage(img, 0, 0, w, h);
-              const imgData = ctx.getImageData(0, 0, w, h);
-              const res = jsQR(imgData.data, imgData.width, imgData.height, {
-                inversionAttempts: 'attemptBoth'
-              });
-              if (res && res.data) {
-                decodedRaw = res.data;
-                break;
-              }
-            }
-          }
-
-          // ขั้นที่ 3: Center Crop 70% (กรณีผู้ใช้ถ่ายติดขอบโต๊ะหรือระยะห่าง)
-          if (!decodedRaw && img.width > 300 && img.height > 300) {
-            try {
-              const canvas = document.createElement('canvas');
-              const cropW = Math.round(img.width * 0.7);
-              const cropH = Math.round(img.height * 0.7);
-              const cropX = Math.round((img.width - cropW) / 2);
-              const cropY = Math.round((img.height - cropH) / 2);
-              canvas.width = 700;
-              canvas.height = 700;
-              const ctx = canvas.getContext('2d', { willReadFrequently: true });
-              ctx.drawImage(img, cropX, cropY, cropW, cropH, 0, 0, 700, 700);
-              const imgData = ctx.getImageData(0, 0, 700, 700);
-              const res = jsQR(imgData.data, imgData.width, imgData.height, {
-                inversionAttempts: 'attemptBoth'
-              });
-              if (res && res.data) {
-                decodedRaw = res.data;
-              }
-            } catch (e) {}
-          }
-
-          if (decodedRaw) {
-            stopCamera();
-            const nextCode = parseDrugCodeFromUrlOrText(decodedRaw);
-            if (nextCode) {
-              setCurrentDrugCode(nextCode);
-            } else {
-              setError(`QR Code ที่สแกนได้ (${decodedRaw}) ไม่ใช่รูปแบบรหัสยา`);
-            }
-          } else {
-            setError('อ่าน QR Code จากภาพไม่สำเร็จ กรุณาถ่ายป้าย QR Code ให้เห็นเต็มกรอบและชัดเจนอีกครั้งครับ');
-          }
-        } catch (err) {
-          setError('เกิดข้อผิดพลาดในการประมวลผลรูปภาพ');
-        } finally {
-          setDecodingPhoto(false);
-        }
-      };
-      img.src = ev.target.result;
+    img.onerror = () => {
+      try { URL.revokeObjectURL(objectUrl); } catch (err) {}
+      setDecodingPhoto(false);
+      setError('ไม่สามารถเปิดไฟล์ภาพจากกล้องได้ (หาก iPhone บันทึกเป็น HEIC แนะนำใช้แอปกล้องปกติของ iPhone ส่องป้าย QR ที่ชั้นยาโดยตรง)');
     };
-    reader.readAsDataURL(file);
+
+    img.onload = async () => {
+      try {
+        let decodedRaw = null;
+        const naturalW = img.naturalWidth || img.width;
+        const naturalH = img.naturalHeight || img.height;
+
+        // ขั้นที่ 1: Native BarcodeDetector (Android Chrome / เบราว์เซอร์ที่รองรับ)
+        if ('BarcodeDetector' in window) {
+          try {
+            const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
+            const barcodes = await detector.detect(img);
+            if (barcodes.length > 0 && barcodes[0].rawValue) {
+              decodedRaw = barcodes[0].rawValue;
+            }
+          } catch (err) {}
+        }
+
+        // ขั้นที่ 2: Full-frame multi-scale jsQR
+        if (!decodedRaw && naturalW > 0 && naturalH > 0) {
+          const testSizes = [1200, 800, 1600, 500];
+          for (const maxDim of testSizes) {
+            let w = naturalW;
+            let h = naturalH;
+            if (w > maxDim || h > maxDim) {
+              if (w > h) {
+                h = Math.max(1, Math.round((h * maxDim) / w));
+                w = maxDim;
+              } else {
+                w = Math.max(1, Math.round((w * maxDim) / h));
+                h = maxDim;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d', { willReadFrequently: true });
+            ctx.drawImage(img, 0, 0, w, h);
+            decodedRaw = tryDecodeCanvas(canvas, false);
+            if (!decodedRaw && maxDim === 800) {
+              decodedRaw = tryDecodeCanvas(canvas, true);
+            }
+            if (decodedRaw) break;
+          }
+        }
+
+        // ขั้นที่ 3: Multi-level center crops (72%, 52%, 36%) สำหรับป้าย QR ขนาดเล็กหรือถ่ายจากจอคอมพ์
+        if (!decodedRaw && naturalW > 200 && naturalH > 200) {
+          const cropRatios = [0.72, 0.52, 0.36];
+          for (const ratio of cropRatios) {
+            try {
+              const cropSize = Math.max(120, Math.round(Math.min(naturalW, naturalH) * ratio));
+              const cropX = Math.max(0, Math.round((naturalW - cropSize) / 2));
+              const cropY = Math.max(0, Math.round((naturalH - cropSize) / 2));
+              const canvas = document.createElement('canvas');
+              canvas.width = 720;
+              canvas.height = 720;
+              const ctx = canvas.getContext('2d', { willReadFrequently: true });
+              ctx.drawImage(img, cropX, cropY, cropSize, cropSize, 0, 0, 720, 720);
+              decodedRaw = tryDecodeCanvas(canvas, false) || tryDecodeCanvas(canvas, true);
+              if (decodedRaw) break;
+            } catch (err) {}
+          }
+        }
+
+        if (decodedRaw) {
+          stopCamera();
+          const nextCode = parseDrugCodeFromUrlOrText(decodedRaw);
+          if (nextCode) {
+            setCurrentDrugCode(nextCode);
+          } else {
+            setError(`QR Code ที่สแกนได้ (${decodedRaw}) ไม่ใช่รูปแบบรหัสยา`);
+          }
+        } else {
+          setError('อ่าน QR Code จากภาพไม่สำเร็จ — ลองขยับเข้าใกล้ป้าย QR มากขึ้น หรือเปิดแอปกล้องปกติของ iPhone ส่องป้าย QR ที่ติดชั้นยาโดยตรงครับ');
+        }
+      } catch (err) {
+        setError('เกิดข้อผิดพลาดในการประมวลผลรูปภาพ');
+      } finally {
+        try { URL.revokeObjectURL(objectUrl); } catch (err) {}
+        setDecodingPhoto(false);
+      }
+    };
+
+    img.src = objectUrl;
     e.target.value = '';
   };
 
@@ -879,21 +908,60 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                   <Camera className="w-4 h-4 text-emerald-400" />
                   <span>📷 ถ่ายรูปป้ายยา (iPhone & Android)</span>
                 </button>
+
+                {typeof window !== 'undefined' && !window.isSecureContext && (
+                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                    📱 <b>iPhone แนะนำ:</b> เมื่อต่อผ่าน Wi-Fi (HTTP) ให้เปิด <b>แอปกล้องปกติของ iPhone</b> ส่องป้าย QR ที่ชั้นยาแล้วแตะแถบเหลืองเพื่อเปิดหน้าเบิกได้ทันที
+                  </p>
+                )}
               </div>
             </div>
 
-            {/* Quick Search Card (Fallback for typing) */}
+            {/* Quick Search Card (Supports typing + USB/Bluetooth 2D barcode scanner) */}
             <div className="bg-white rounded-2xl p-3 border border-slate-200 shadow-2xs space-y-1.5 relative shrink-0">
               <div className="text-xs sm:text-sm font-extrabold text-slate-700 flex items-center space-x-1.5">
                 <Search className="w-3.5 h-3.5 text-emerald-600" />
-                <span>หรือค้นหาชื่อยาเพื่อเบิก:</span>
+                <span>หรือค้นหาชื่อยา / ยิงบาร์โค้ดเพื่อเบิก:</span>
               </div>
               <div className="relative">
                 <input
                   type="text"
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="พิมพ์ชื่อยา เช่น paracetamol, amox..."
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (/JHCIS-DRUG:|\/(?:m|substock\/m|substock)\/|scan=|drug=/i.test(val)) {
+                      const code = parseDrugCodeFromUrlOrText(val);
+                      if (code) {
+                        setCurrentDrugCode(code);
+                        setSearchQuery('');
+                        return;
+                      }
+                    }
+                    setSearchQuery(val);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && searchQuery.trim()) {
+                      e.preventDefault();
+                      const raw = searchQuery.trim();
+                      if (/JHCIS-DRUG:|\/(?:m|substock\/m|substock)\/|scan=|drug=/i.test(raw)) {
+                        const code = parseDrugCodeFromUrlOrText(raw);
+                        if (code) {
+                          setCurrentDrugCode(code);
+                          setSearchQuery('');
+                          return;
+                        }
+                      }
+                      const exact = allDrugs.find(d => String(d.drugcode).trim().toLowerCase() === raw.toLowerCase());
+                      if (exact) {
+                        setCurrentDrugCode(exact.drugcode);
+                        setSearchQuery('');
+                      } else if (filteredDrugs.length === 1) {
+                        setCurrentDrugCode(filteredDrugs[0].drugcode);
+                        setSearchQuery('');
+                      }
+                    }
+                  }}
+                  placeholder="พิมพ์ชื่อยา / รหัสยา หรือยิงบาร์โค้ด..."
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-300 rounded-xl text-xs sm:text-sm font-semibold text-slate-900 placeholder-slate-400 focus:bg-white focus:outline-none focus:border-emerald-500"
                 />
                 {searchQuery && (
