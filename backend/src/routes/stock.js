@@ -375,15 +375,87 @@ router.get('/substock/drug/:code', async (req, res) => {
 });
 
 // 2. บันทึกการเบิกยาจากคลังยาในออกวางที่จุดจ่ายยาหน้าเคาน์เตอร์ (ตัดคลังในตาม Lot ที่เลือก)
+function fiscalRangeForDate(dateStr) {
+  if (typeof dateStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) {
+    const y = Number(dateStr.slice(0, 4));
+    const m = Number(dateStr.slice(5, 7));
+    const startYear = m >= 10 ? y : y - 1;
+    return {
+      startDate: `${startYear}-10-01`,
+      endDate: `${startYear + 1}-09-30`
+    };
+  }
+  return { startDate: undefined, endDate: undefined };
+}
+
 router.post('/substock/transfer', async (req, res) => {
   try {
     const { drugcode, drugname, hosdrugcode, hospitalDrugName, lotno, dateexpire, amount, date, note } = req.body;
     const settings = getDrugSettings(drugcode) || {};
     const factor = Number(settings.conversionFactor) > 1 ? Number(settings.conversionFactor) : 1;
     const numAmount = Number(amount) || 0;
+    if (numAmount <= 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'INVALID_AMOUNT',
+        message: 'กรุณาระบุจำนวนยาที่ต้องการเบิกออกวางเคาน์เตอร์ (มากกว่า 0)'
+      });
+    }
+
+    const { startDate: fyStart, endDate: fyEnd } = fiscalRangeForDate(date);
+    const currentInfo = await getDrugSubstockInfo(drugcode, fyStart, fyEnd);
+    const mainStoreBalance = Math.max(0, Number(currentInfo?.hybridSummary?.mainStoreBalance ?? 0));
+    const mainStoreUnit = settings.mainStoreUnit || req.body.mainStoreUnit || currentInfo?.drug?.mainStoreUnit || (factor > 1 ? 'กระปุก' : currentInfo?.drug?.drugunit || 'หน่วย');
+    const counterUnit = settings.counterUnit || req.body.counterUnit || currentInfo?.drug?.counterUnit || currentInfo?.drug?.drugunit || 'หน่วย';
+
+    const normExp = (x) => (x && x !== 'ไม่ระบุ' ? String(x).trim() : '');
+    const reqLot = String(lotno || 'N/A').trim();
+    const reqExp = normExp(dateexpire);
+    const lots = currentInfo?.mainStoreLots || [];
+    const matchedLot = lots.find(
+      l => String(l.lotno || '').trim() === reqLot && normExp(l.dateexpire) === reqExp
+    ) || (!reqExp ? lots.find(l => String(l.lotno || '').trim() === reqLot) : null);
+
+    if (matchedLot) {
+      const lotRemain = Math.max(0, Number(matchedLot.remaining) || 0);
+      if (lotRemain <= 0) {
+        return res.status(400).json({
+          success: false,
+          code: 'INSUFFICIENT_MAIN_STOCK',
+          availableLot: 0,
+          availableMainStore: mainStoreBalance,
+          message: `Lot "${reqLot}" ในคลังยาในหมดแล้ว (คงเหลือ 0 ${mainStoreUnit}) — ไม่สามารถเบิกเกินจำนวนที่มีได้`
+        });
+      }
+      if (numAmount > lotRemain) {
+        return res.status(400).json({
+          success: false,
+          code: 'INSUFFICIENT_MAIN_STOCK',
+          availableLot: lotRemain,
+          availableMainStore: mainStoreBalance,
+          message: `จำนวนที่เบิก (${numAmount.toLocaleString()} ${mainStoreUnit}) เกินยอดคงเหลือของ Lot "${reqLot}" (คงเหลือ ${lotRemain.toLocaleString()} ${mainStoreUnit})`
+        });
+      }
+    }
+
+    if (mainStoreBalance <= 0) {
+      return res.status(400).json({
+        success: false,
+        code: 'INSUFFICIENT_MAIN_STOCK',
+        availableMainStore: 0,
+        message: `ยาในคลังยาในหมดแล้ว (คงเหลือ 0 ${mainStoreUnit}) — ไม่สามารถเบิกเกินจำนวนที่มีได้`
+      });
+    }
+    if (numAmount > mainStoreBalance) {
+      return res.status(400).json({
+        success: false,
+        code: 'INSUFFICIENT_MAIN_STOCK',
+        availableMainStore: mainStoreBalance,
+        message: `จำนวนที่เบิก (${numAmount.toLocaleString()} ${mainStoreUnit}) เกินยอดคงเหลือในคลังยาในทั้งหมด (คงเหลือ ${mainStoreBalance.toLocaleString()} ${mainStoreUnit})`
+      });
+    }
+
     const counterYield = numAmount * factor;
-    const mainStoreUnit = settings.mainStoreUnit || req.body.mainStoreUnit || (factor > 1 ? 'กระปุก' : 'หน่วย');
-    const counterUnit = settings.counterUnit || req.body.counterUnit || 'หน่วย';
 
     const saved = await saveSubstockTransfer({
       drugcode,

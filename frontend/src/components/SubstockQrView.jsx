@@ -363,6 +363,22 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     e.target.value = '';
   };
 
+  const normalizeExp = (exp) => (exp && exp !== 'ไม่ระบุ' ? String(exp).trim() : '');
+  const currentSelectedLotObj = useMemo(() => {
+    if (!drugInfo?.mainStoreLots) return null;
+    return drugInfo.mainStoreLots.find(
+      l => l.lotno === selectedLot && normalizeExp(l.dateexpire) === normalizeExp(selectedExp)
+    ) || drugInfo.mainStoreLots.find(l => l.lotno === selectedLot) || null;
+  }, [drugInfo, selectedLot, selectedExp]);
+
+  const mainStoreBal = Math.max(0, Number(drugInfo?.hybridSummary?.mainStoreBalance ?? 0));
+  const selectedLotRemain = currentSelectedLotObj ? Math.max(0, Number(currentSelectedLotObj.remaining ?? 0)) : mainStoreBal;
+  const maxAllowed = Math.min(mainStoreBal, selectedLotRemain);
+  const isOutOfStock = Boolean(drugInfo?.drug) && maxAllowed <= 0;
+  const numericWithdraw = Number(withdrawAmount) || 0;
+  const isExceeding = numericWithdraw > maxAllowed && numericWithdraw > 0;
+  const hasAnyStockLot = Boolean((drugInfo?.mainStoreLots || []).some(l => Number(l.remaining) > 0));
+
   const handleWithdrawSubmit = async (e) => {
     e.preventDefault();
     if (!drugInfo || !drugInfo.drug) return;
@@ -376,6 +392,15 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     const isRepackaged = factor > 1;
     const mainUnit = drugInfo.drug?.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : drugInfo.drug?.drugunit || 'หน่วย');
     const counterUnit = drugInfo.drug?.counterUnit || drugInfo.hybridSummary?.counterUnit || drugInfo.drug?.drugunit || 'หน่วย';
+
+    if (isOutOfStock) {
+      setError(`Lot "${selectedLot || '-'}" หรือคลังยาในหมดแล้ว (คงเหลือ 0 ${mainUnit}) — ไม่สามารถเบิกได้`);
+      return;
+    }
+    if (qty > maxAllowed) {
+      setError(`จำนวนที่เบิก (${qty.toLocaleString()} ${mainUnit}) เกินยอดคงเหลือในคลังยาใน/Lot (เบิกได้สูงสุด ${maxAllowed.toLocaleString()} ${mainUnit})`);
+      return;
+    }
 
     try {
       setSubmitting(true);
@@ -476,14 +501,6 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
       (t.transferNo && t.transferNo.toLowerCase().includes(q))
     );
   }, [transfers, historySearch]);
-
-  const normalizeExp = (exp) => (exp && exp !== 'ไม่ระบุ' ? String(exp).trim() : '');
-  const currentSelectedLotObj = useMemo(() => {
-    if (!drugInfo?.mainStoreLots) return null;
-    return drugInfo.mainStoreLots.find(
-      l => l.lotno === selectedLot && normalizeExp(l.dateexpire) === normalizeExp(selectedExp)
-    ) || drugInfo.mainStoreLots.find(l => l.lotno === selectedLot) || null;
-  }, [drugInfo, selectedLot, selectedExp]);
 
   return (
     <div className="w-full px-3 sm:px-6 lg:px-8 py-4 sm:py-6 space-y-5">
@@ -965,19 +982,24 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                           const isSelected = selectedLot === lot.lotno && normalizeExp(selectedExp) === lotExpNorm;
                           const isFirstAvailable = rem > 0 && drugInfo.mainStoreLots.findIndex(l => Number(l.remaining) > 0) === idx;
 
+                          const isDepletedBlocked = rem <= 0 && hasAnyStockLot;
+
                           return (
                             <div
                               key={`${lot.lotno}_${idx}`}
                               onClick={() => {
+                                if (isDepletedBlocked) return;
                                 setSelectedLot(lot.lotno || 'N/A');
                                 setSelectedExp(lot.dateexpire && lot.dateexpire !== 'ไม่ระบุ' ? lot.dateexpire : '');
                               }}
-                              className={`p-3 rounded-xl border-2 transition-all cursor-pointer ${
+                              className={`p-3 rounded-xl border-2 transition-all ${
                                 isSelected
-                                  ? 'border-emerald-600 bg-emerald-50/70 shadow-xs'
+                                  ? 'border-emerald-600 bg-emerald-50/70 shadow-xs cursor-pointer'
+                                  : isDepletedBlocked
+                                  ? 'border-slate-200 bg-slate-100 opacity-55 cursor-not-allowed'
                                   : rem <= 0
-                                  ? 'border-slate-200 bg-slate-50 opacity-60'
-                                  : 'border-slate-200 hover:border-emerald-400 bg-white'
+                                  ? 'border-slate-200 bg-slate-50 opacity-60 cursor-pointer'
+                                  : 'border-slate-200 hover:border-emerald-400 bg-white cursor-pointer'
                               }`}
                             >
                               <div className="flex items-center justify-between gap-1">
@@ -985,21 +1007,27 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                                   <input
                                     type="radio"
                                     checked={isSelected}
+                                    disabled={isDepletedBlocked}
                                     onChange={() => {
+                                      if (isDepletedBlocked) return;
                                       setSelectedLot(lot.lotno || 'N/A');
                                       setSelectedExp(lot.dateexpire && lot.dateexpire !== 'ไม่ระบุ' ? lot.dateexpire : '');
                                     }}
-                                    className="text-emerald-600 focus:ring-emerald-500"
+                                    className="text-emerald-600 focus:ring-emerald-500 disabled:cursor-not-allowed"
                                   />
                                   <span className="font-mono font-extrabold text-xs sm:text-sm text-slate-900">
                                     Lot: {lot.lotno}
                                   </span>
                                 </div>
-                                {isFirstAvailable && (
+                                {isFirstAvailable ? (
                                   <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
                                     แนะนำ FEFO
                                   </span>
-                                )}
+                                ) : rem <= 0 ? (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-200 text-slate-600 border border-slate-300 text-[10px] font-bold">
+                                    หมดแล้ว
+                                  </span>
+                                ) : null}
                               </div>
 
                               <div className="mt-2 space-y-1 text-xs">
@@ -1086,27 +1114,33 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     </div>
 
                     <div className="flex flex-wrap gap-1.5 mb-2">
-                      {presetValues.map(preset => (
+                      {presetValues.map(preset => {
+                        const presetDisabled = preset > maxAllowed;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            disabled={presetDisabled}
+                            onClick={() => setWithdrawAmount(String(preset))}
+                            className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all ${
+                              presetDisabled
+                                ? 'bg-slate-100 text-slate-400 border-slate-200 opacity-50 cursor-not-allowed'
+                                : Number(withdrawAmount) === preset
+                                  ? 'bg-emerald-600 text-white border-emerald-600 cursor-pointer'
+                                  : 'bg-slate-100 hover:bg-emerald-50 text-slate-800 border-slate-200 cursor-pointer'
+                            }`}
+                          >
+                            +{preset.toLocaleString()} {(isRepackaged || isFloorStock) ? mainUnit : ''}
+                          </button>
+                        );
+                      })}
+                      {maxAllowed > 0 && (
                         <button
-                          key={preset}
                           type="button"
-                          onClick={() => setWithdrawAmount(String(preset))}
-                          className={`px-2.5 py-1.5 rounded-lg text-xs font-mono font-bold border transition-all cursor-pointer ${
-                            Number(withdrawAmount) === preset
-                              ? 'bg-emerald-600 text-white border-emerald-600'
-                              : 'bg-slate-100 hover:bg-emerald-50 text-slate-800 border-slate-200'
-                          }`}
-                        >
-                          +{preset.toLocaleString()} {(isRepackaged || isFloorStock) ? mainUnit : ''}
-                        </button>
-                      ))}
-                      {currentSelectedLotObj && Number(currentSelectedLotObj.remaining) > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setWithdrawAmount(String(currentSelectedLotObj.remaining))}
+                          onClick={() => setWithdrawAmount(String(maxAllowed))}
                           className="px-2.5 py-1.5 rounded-lg text-xs font-bold bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-300 cursor-pointer"
                         >
-                          ยกทั้ง Lot ({Number(currentSelectedLotObj.remaining).toLocaleString()})
+                          ยกทั้ง Lot ({maxAllowed.toLocaleString()})
                         </button>
                       )}
                     </div>
@@ -1114,13 +1148,32 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     <input
                       type="number"
                       min="1"
+                      max={maxAllowed > 0 ? maxAllowed : undefined}
                       step="any"
                       required
+                      disabled={isOutOfStock}
                       value={withdrawAmount}
                       onChange={(e) => setWithdrawAmount(e.target.value)}
-                      placeholder={`ระบุจำนวน (${mainUnit})...`}
-                      className="w-full px-4 py-3 border-2 border-emerald-500 rounded-xl text-xl font-mono font-black text-emerald-950 bg-emerald-50/30 focus:bg-white focus:outline-none"
+                      placeholder={isOutOfStock ? `คลังใน/Lot นี้หมดแล้ว (0 ${mainUnit})` : `ระบุจำนวน (สูงสุด ${maxAllowed.toLocaleString()} ${mainUnit})...`}
+                      className={`w-full px-4 py-3 border-2 rounded-xl text-xl font-mono font-black focus:outline-none ${
+                        isOutOfStock
+                          ? 'border-slate-300 bg-slate-100 text-slate-400 cursor-not-allowed'
+                          : isExceeding
+                            ? 'border-rose-500 bg-rose-50/40 text-rose-900'
+                            : 'border-emerald-500 bg-emerald-50/30 text-emerald-950 focus:bg-white'
+                      }`}
                     />
+
+                    {isOutOfStock && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+                        ⚠️ ไม่มียาคงเหลือให้เบิกในคลังยาใน/Lot ที่เลือก (คงเหลือ 0 {mainUnit})
+                      </div>
+                    )}
+                    {isExceeding && !isOutOfStock && (
+                      <div className="mt-2 p-2.5 rounded-xl bg-rose-50 border border-rose-200 text-xs font-bold text-rose-700">
+                        ⚠️ จำนวนที่ระบุ ({numericWithdraw.toLocaleString()} {mainUnit}) เกินยอดคงเหลือที่เบิกได้สูงสุด ({maxAllowed.toLocaleString()} {mainUnit})
+                      </div>
+                    )}
 
                     {isRepackaged && (
                       <div className="p-2 bg-emerald-50 rounded-xl border border-emerald-300 text-xs text-center text-emerald-950 shadow-2xs mt-2">
@@ -1173,8 +1226,8 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                   <div className="pt-1 flex flex-col gap-2">
                     <button
                       type="submit"
-                      disabled={submitting}
-                      className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 text-white rounded-xl text-sm font-extrabold shadow-md transition-all cursor-pointer flex items-center justify-center space-x-2"
+                      disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding}
+                      className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-sm font-extrabold shadow-md transition-all cursor-pointer flex items-center justify-center space-x-2"
                     >
                       <CheckCircle2 className="w-5 h-5" />
                       <span>{submitting ? 'กำลังบันทึกตัดคลังยาใน...' : `ยืนยันเบิกออกวางเคาน์เตอร์ (ตัดคลังยาใน ${withdrawAmount ? `${withdrawAmount} ${mainUnit}` : ''})`}</span>

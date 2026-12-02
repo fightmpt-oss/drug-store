@@ -497,6 +497,27 @@ async function run() {
     subDup.status === 200 && lotJun?.remaining === 100 && lotJul?.remaining === 60,
     `jun=${lotJun?.remaining}, jul=${lotJul?.remaining}`);
 
+  // ---------- 12.8c Over-Withdrawal Block (ห้ามเบิกเกินยอดคงเหลือในคลังยาใน / Lot) ----------
+  const overLotRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0003', drugname: 'Same-Lot Multi-Exp Test Drug',
+    lotno: 'DUP-01', dateexpire: '2027-07-31', amount: 500, date: '2026-10-06', note: 'ทดสอบเบิกเกิน'
+  }, STAFF_TOKEN);
+  log('SUBSTOCK GUARD: เบิก 500 จาก Lot ที่เหลือ 60 → บล็อก HTTP 400 (INSUFFICIENT_MAIN_STOCK)',
+    overLotRes.status === 400 && overLotRes.data?.code === 'INSUFFICIENT_MAIN_STOCK',
+    `status=${overLotRes.status}, code=${overLotRes.data?.code}`);
+
+  const exactDrainRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0003', drugname: 'Same-Lot Multi-Exp Test Drug',
+    lotno: 'DUP-01', dateexpire: '2027-07-31', amount: 60, date: '2026-10-06', note: 'เบิกหมด Lot 60'
+  }, STAFF_TOKEN);
+  const zeroLotRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0003', drugname: 'Same-Lot Multi-Exp Test Drug',
+    lotno: 'DUP-01', dateexpire: '2027-07-31', amount: 1, date: '2026-10-06', note: 'เบิกซ้ำ Lot ที่เหลือ 0'
+  }, STAFF_TOKEN);
+  log('SUBSTOCK GUARD: เบิกหมด Lot (60) สำเร็จ แต่เบิกซ้ำ Lot ที่เหลือ 0 → บล็อก HTTP 400',
+    exactDrainRes.status === 200 && zeroLotRes.status === 400 && zeroLotRes.data?.code === 'INSUFFICIENT_MAIN_STOCK',
+    `drain=${exactDrainRes.status}, zero=${zeroLotRes.status}`);
+
   // ---------- 12.9 Fiscal Year Management & Carry-Forward Rollover (30 ก.ย. -> 1 ต.ค.) ----------
   // ตั้งยอดนับ 0002 ต้นปีงบ 2570 (2026-10-01) = 1000, บวกใบรับ +200 (today=2026-11-25), เบิกคลังใน 2026-10-15 = -300 -> คงเหลือ 30 ก.ย. 2570 = 900
   await api('POST', '/api/stock/initial-count', {
