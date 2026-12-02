@@ -1353,14 +1353,27 @@ async function getDrugSubstockInfo(codeOrQr, startDate, endDate) {
     qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 220, margin: 1 });
   } catch (e) {}
 
+  const S = card.dateRange?.startDate;
+  const E = card.dateRange?.endDate;
+  const activityFrom = card.dateRange?.activityFrom || S;
+  const periodCounts = getCountsForPeriod(S, E);
+  const countRecord = periodCounts[targetDrug.drugcode] || null;
+  const allFyTransfers = listSubstockTransfers({ drugcode: targetDrug.drugcode, startDate: S, endDate: E });
+  const recentTransfers = allFyTransfers.slice(0, 25).map(t => ({
+    ...t,
+    beforeCountDate: Boolean(activityFrom && t.date < activityFrom)
+  }));
+
   return {
     drug: card.drug,
     qrPayload,
     qrDataUrl,
+    countDate: countRecord ? countRecord.countDate : null,
+    activityFrom,
     dateRange: card.dateRange,
     hybridSummary: card.hybridSummary,
     mainStoreLots: card.mainStoreLotsSummary,
-    recentTransfers: card.substockTransfers.slice(0, 20)
+    recentTransfers
   };
 }
 

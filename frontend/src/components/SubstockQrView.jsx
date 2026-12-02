@@ -378,6 +378,8 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
   const numericWithdraw = Number(withdrawAmount) || 0;
   const isExceeding = numericWithdraw > maxAllowed && numericWithdraw > 0;
   const hasAnyStockLot = Boolean((drugInfo?.mainStoreLots || []).some(l => Number(l.remaining) > 0));
+  const minWithdrawDate = drugInfo?.activityFrom || drugInfo?.dateRange?.activityFrom || drugInfo?.countDate || '';
+  const isBeforeCountDate = Boolean(minWithdrawDate && withdrawDate && withdrawDate < minWithdrawDate);
 
   const handleWithdrawSubmit = async (e) => {
     e.preventDefault();
@@ -393,6 +395,10 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     const mainUnit = drugInfo.drug?.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : drugInfo.drug?.drugunit || 'หน่วย');
     const counterUnit = drugInfo.drug?.counterUnit || drugInfo.hybridSummary?.counterUnit || drugInfo.drug?.drugunit || 'หน่วย';
 
+    if (isBeforeCountDate) {
+      setError(`ไม่สามารถเบิกย้อนหลังวันที่ ${formatThaiDateBe(withdrawDate)} ได้ — รายการนี้บันทึกตรวจนับสต็อกยกมา ณ วันที่ ${formatThaiDateBe(minWithdrawDate)} (ต้องใช้วันที่ตั้งแต่วันที่ตรวจนับเป็นต้นไป หรือไปแก้วันที่ตรวจนับในเมนู "ตรวจนับสต็อกยกมา" เป็น 01/10/2026)`);
+      return;
+    }
     if (isOutOfStock) {
       setError(`Lot "${selectedLot || '-'}" หรือคลังยาในหมดแล้ว (คงเหลือ 0 ${mainUnit}) — ไม่สามารถเบิกได้`);
       return;
@@ -1190,7 +1196,9 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                         type="date"
                         value={withdrawDate}
                         onChange={(e) => updateWithdrawDate(e.target.value)}
-                        className="w-full px-3 py-2 border border-slate-300 rounded-lg text-xs font-mono bg-slate-50"
+                        className={`w-full px-3 py-2 border rounded-lg text-xs font-mono ${
+                          isBeforeCountDate ? 'border-amber-500 bg-amber-50 text-amber-900 font-bold' : 'border-slate-300 bg-slate-50'
+                        }`}
                       />
                     </div>
                     <div>
@@ -1204,8 +1212,26 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     </div>
                   </div>
 
+                  {isBeforeCountDate && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-2">
+                      <div className="font-bold">
+                        ⚠️ วันที่เบิก ({formatThaiDateBe(withdrawDate)}) เกิดขึ้นก่อนวันที่ตรวจนับสต็อกของรายการนี้ ({formatThaiDateBe(minWithdrawDate)})
+                      </div>
+                      <p className="text-[11px] leading-relaxed">
+                        รายการนี้ถูกนับสต็อก ณ วันที่ <strong>{formatThaiDateBe(minWithdrawDate)}</strong> ระบบจะไม่ตัดยอดก่อนวันตรวจนับ • หากต้องการคีย์เบิกย้อนหลัง กรุณาไปแก้วันที่ตรวจนับในเมนู <strong>ตรวจนับสต็อกยกมา</strong> เป็น <span className="font-mono font-bold">01/10/2026</span> หรือเปลี่ยนวันที่เบิกเป็นตั้งแต่ <strong>{formatThaiDateBe(minWithdrawDate)}</strong>
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => updateWithdrawDate(minWithdrawDate)}
+                        className="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        ปรับวันที่เบิกเป็น {formatThaiDateBe(minWithdrawDate)}
+                      </button>
+                    </div>
+                  )}
+
                   {/* Preview After Withdrawal */}
-                  {Number(withdrawAmount) > 0 && (
+                  {Number(withdrawAmount) > 0 && !isBeforeCountDate && (
                     <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs space-y-1">
                       <div className="font-bold text-slate-700">ผลลัพธ์หลังกดยืนยันเบิก:</div>
                       <div className="flex justify-between">
@@ -1226,7 +1252,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                   <div className="pt-1 flex flex-col gap-2">
                     <button
                       type="submit"
-                      disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding}
+                      disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate}
                       className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-sm font-extrabold shadow-md transition-all cursor-pointer flex items-center justify-center space-x-2"
                     >
                       <CheckCircle2 className="w-5 h-5" />
@@ -1257,14 +1283,21 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                       {drugInfo.recentTransfers.map(t => (
                         <div key={t.id} className="py-2 flex items-center justify-between gap-2">
                           <div>
-                            <div className="font-semibold text-slate-800">
-                              <span className="font-mono text-emerald-700 font-bold">-{t.amount.toLocaleString()}</span> {t.mainStoreUnit || mainUnit}
-                              {(Number(t.conversionFactor) > 1 || factor > 1) && (
-                                <span className="text-[11px] text-blue-700 font-medium ml-1">
-                                  (→ +{(t.counterYield || (t.amount * (Number(t.conversionFactor) || factor))).toLocaleString()} {t.counterUnit || counterUnit})
+                            <div className="font-semibold text-slate-800 flex flex-wrap items-center gap-1">
+                              <span>
+                                <span className="font-mono text-emerald-700 font-bold">-{t.amount.toLocaleString()}</span> {t.mainStoreUnit || mainUnit}
+                                {(Number(t.conversionFactor) > 1 || factor > 1) && (
+                                  <span className="text-[11px] text-blue-700 font-medium ml-1">
+                                    (→ +{(t.counterYield || (t.amount * (Number(t.conversionFactor) || factor))).toLocaleString()} {t.counterUnit || counterUnit})
+                                  </span>
+                                )}
+                                {' '}(Lot: <span className="font-mono">{t.lotno}</span>)
+                              </span>
+                              {t.beforeCountDate && (
+                                <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
+                                  ก่อนวันนับ (ไม่ตัดยอด)
                                 </span>
                               )}
-                              {' '}(Lot: <span className="font-mono">{t.lotno}</span>)
                             </div>
                             <div className="text-[10px] text-slate-400 font-mono">
                               {t.date} {t.time} • โดย {t.dispensedBy}

@@ -404,6 +404,19 @@ router.post('/substock/transfer', async (req, res) => {
 
     const { startDate: fyStart, endDate: fyEnd } = fiscalRangeForDate(date);
     const currentInfo = await getDrugSubstockInfo(drugcode, fyStart, fyEnd);
+
+    // ป้องกันการบันทึกเบิกย้อนหลังก่อนวันตรวจนับสต็อกยกมา (เพราะสูตร Stock Card ไม่หักรายการก่อนวันนับ จะทำให้เลขไม่ลด)
+    const minDate = currentInfo?.activityFrom || currentInfo?.dateRange?.activityFrom || currentInfo?.countDate || '';
+    const reqDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? date.trim() : '';
+    if (reqDate && minDate && reqDate < minDate) {
+      return res.status(400).json({
+        success: false,
+        code: 'DATE_BEFORE_COUNT_DATE',
+        countDate: minDate,
+        message: `ไม่สามารถเบิกย้อนหลังวันที่ ${reqDate} ได้ เนื่องจากรายการนี้บันทึกตรวจนับสต็อกยกมา ณ วันที่ ${minDate} (ต้องเบิกตั้งแต่วันที่ ${minDate} เป็นต้นไป หรือเข้าไปแก้วันที่ตรวจนับในเมนู "ตรวจนับสต็อกยกมา" เป็นวันเริ่มต้นรอบ เช่น 2026-10-01 ก่อน)`
+      });
+    }
+
     const mainStoreBalance = Math.max(0, Number(currentInfo?.hybridSummary?.mainStoreBalance ?? 0));
     const mainStoreUnit = settings.mainStoreUnit || req.body.mainStoreUnit || currentInfo?.drug?.mainStoreUnit || (factor > 1 ? 'กระปุก' : currentInfo?.drug?.drugunit || 'หน่วย');
     const counterUnit = settings.counterUnit || req.body.counterUnit || currentInfo?.drug?.counterUnit || currentInfo?.drug?.drugunit || 'หน่วย';

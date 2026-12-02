@@ -36,6 +36,14 @@ import {
 import { api } from '../services/api';
 import PaginationBar from './PaginationBar';
 
+function getFiscalYearStartDate() {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = now.getMonth() + 1;
+  const fyStartYear = m >= 10 ? y : y - 1;
+  return `${fyStartYear}-10-01`;
+}
+
 export default function InitialStockCountView({ user, onCountUpdated }) {
   const [loading, setLoading] = useState(true);
   const [drugs, setDrugs] = useState([]);
@@ -60,13 +68,15 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
   const [pageSize, setPageSize] = useState(50);
 
   // Single Item Entry State (Multi-Lot Supported)
+  const [gridCountDate, setGridCountDate] = useState(() => getFiscalYearStartDate());
+  const [gridCountDateTouched, setGridCountDateTouched] = useState(false);
   const [singleDrugSearch, setSingleDrugSearch] = useState('');
   const [selectedDrug, setSelectedDrug] = useState(null);
   const [singleLots, setSingleLots] = useState([
     { lotno: '', dateexpire: '', amount: '', costprice: '', remark: '' }
   ]);
   const [singleMeta, setSingleMeta] = useState({
-    countDate: new Date().toISOString().slice(0, 10),
+    countDate: getFiscalYearStartDate(),
     countedBy: user?.officername || user?.username || 'เจ้าหน้าที่คลังยา',
     remark: 'นับสต็อกเริ่มต้นรอบใหม่'
   });
@@ -132,6 +142,14 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
 
       if (sumRes.success) {
         setSummaryData(sumRes.data);
+        const records = (sumRes.data?.countRecordsByDate || []).filter(r => r.countDate && r.countDate !== 'ไม่ระบุวันที่');
+        if (!gridCountDateTouched && records.length > 0) {
+          const dominant = records.slice().sort((a, b) => (b.itemCount || 0) - (a.itemCount || 0))[0];
+          if (dominant?.countDate) {
+            setGridCountDate(dominant.countDate);
+            setMatchCountDate(dominant.countDate);
+          }
+        }
       }
       if (drugsRes.success) {
         setDrugs(drugsRes.data);
@@ -244,7 +262,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
         lotno: edit?.lotno !== undefined ? edit.lotno : (summaryData.countsMap[drug.drugcode]?.lotno || drug.lotno || ''),
         dateexpire: edit?.dateexpire !== undefined ? edit.dateexpire : (summaryData.countsMap[drug.drugcode]?.dateexpire || ''),
         costprice: edit?.costprice !== undefined ? Number(edit.costprice) : (summaryData.countsMap[drug.drugcode]?.costprice || Number(drug.costprice) || 0),
-        countDate: new Date().toISOString().slice(0, 10),
+        countDate: gridCountDate || getFiscalYearStartDate(),
         countedBy: user?.officername || user?.username || 'เจ้าหน้าที่คลังยา',
         remark: 'นับสต็อกเริ่มต้นรอบใหม่'
       };
@@ -330,7 +348,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
         lotno: edit.lotno || '',
         dateexpire: edit.dateexpire || '',
         costprice: edit.costprice !== '' ? Number(edit.costprice) : Number(drug.costprice) || 0,
-        countDate: new Date().toISOString().slice(0, 10),
+        countDate: gridCountDate || getFiscalYearStartDate(),
         countedBy: user?.officername || user?.username || 'เจ้าหน้าที่คลังยา',
         remark: 'บันทึกพร้อมกันจากตาราง'
       });
@@ -391,7 +409,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
     }
 
     setSingleMeta({
-      countDate: existing?.countDate || new Date().toISOString().slice(0, 10),
+      countDate: existing?.countDate || gridCountDate || getFiscalYearStartDate(),
       countedBy: existing?.countedBy || user?.officername || user?.username || 'เจ้าหน้าที่คลังยา',
       remark: existing?.remark || 'นับสต็อกเริ่มต้นรอบใหม่'
     });
@@ -601,7 +619,7 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
           costprice: l.costprice !== '' ? Number(l.costprice) : (Number(multiLotModalDrug.costprice) || 0),
           remark: l.remark || ''
         })),
-        countDate: new Date().toISOString().slice(0, 10),
+        countDate: summaryData.countsMap[multiLotModalDrug.drugcode]?.countDate || gridCountDate || getFiscalYearStartDate(),
         countedBy: user?.officername || user?.username || 'เจ้าหน้าที่คลังยา',
         remark: `ตรวจนับ ${validLots.length} Lots จากตารางคลังยา`
       };
@@ -1212,8 +1230,23 @@ export default function InitialStockCountView({ user, onCountUpdated }) {
               )}
             </div>
 
-            <div className="text-xs text-slate-500 font-medium">
-              แสดง <strong>{filteredDrugs.length}</strong> รายการ
+            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-medium">
+              <div className="flex items-center space-x-1.5 bg-amber-50 border border-amber-200 px-2.5 py-1 rounded-lg">
+                <Calendar className="w-3.5 h-3.5 text-amber-700 shrink-0" />
+                <span className="text-amber-900 font-bold">วันที่ตรวจนับ (บันทึกในตาราง):</span>
+                <input
+                  type="date"
+                  value={gridCountDate}
+                  onChange={(e) => {
+                    setGridCountDate(e.target.value);
+                    setGridCountDateTouched(true);
+                  }}
+                  className="bg-white border border-amber-300 rounded px-1.5 py-0.5 text-xs font-mono font-bold text-slate-900 focus:outline-emerald-500"
+                />
+              </div>
+              <div>
+                แสดง <strong>{filteredDrugs.length}</strong> รายการ
+              </div>
             </div>
           </div>
 

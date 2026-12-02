@@ -150,6 +150,8 @@ export default function MobileSubstockView({ initialDrugCode }) {
   const numericWithdraw = Number(withdrawAmount) || 0;
   const isExceeding = numericWithdraw > maxAllowed && numericWithdraw > 0;
   const hasAnyStockLot = Boolean((drugInfo?.mainStoreLots || []).some(l => Number(l.remaining) > 0));
+  const minWithdrawDate = drugInfo?.activityFrom || drugInfo?.dateRange?.activityFrom || drugInfo?.countDate || '';
+  const isBeforeCountDate = Boolean(minWithdrawDate && withdrawDate && withdrawDate < minWithdrawDate);
 
   const handleWithdraw = async (e) => {
     e?.preventDefault();
@@ -165,6 +167,10 @@ export default function MobileSubstockView({ initialDrugCode }) {
     const mainUnit = drugInfo.drug.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : drugInfo.drug.drugunit);
     const counterUnit = drugInfo.drug.counterUnit || drugInfo.hybridSummary?.counterUnit || drugInfo.drug.drugunit;
 
+    if (isBeforeCountDate) {
+      setError(`วันที่เบิก (${withdrawDate}) มาก่อนวันตรวจนับสต็อกของรายการนี้ (${minWithdrawDate}) กรุณาแก้วันที่ตรวจนับในเมนู ตรวจนับสต็อกยกมา ก่อน`);
+      return;
+    }
     if (isOutOfStock) {
       setError(`Lot "${selectedLot || '-'}" หรือคลังยาในหมดแล้ว (คงเหลือ 0 ${mainUnit}) — ไม่สามารถเบิกได้`);
       return;
@@ -794,6 +800,11 @@ export default function MobileSubstockView({ initialDrugCode }) {
                     ⚠️ เกินยอดคงเหลือที่เบิกได้สูงสุด ({maxAllowed.toLocaleString()} {mainUnit})
                   </div>
                 )}
+                {isBeforeCountDate && (
+                  <div className="p-1.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-bold text-center text-amber-900">
+                    ⚠️ วันที่เบิก ({withdrawDate}) ก่อนวันนับสต็อกของรายการนี้ ({minWithdrawDate})
+                  </div>
+                )}
 
                 {isRepackaged && (
                   <div className="p-1.5 bg-emerald-50 rounded-xl border border-emerald-300 text-xs text-center text-emerald-950 shadow-2xs">
@@ -806,7 +817,7 @@ export default function MobileSubstockView({ initialDrugCode }) {
               <div className="pt-1 shrink-0">
                 <button
                   type="submit"
-                  disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding}
+                  disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate}
                   className="w-full py-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl font-extrabold text-base shadow-md active:scale-98 transition-all cursor-pointer flex items-center justify-center space-x-2"
                 >
                   <Check className="w-5 h-5" />

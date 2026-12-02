@@ -518,6 +518,26 @@ async function run() {
     exactDrainRes.status === 200 && zeroLotRes.status === 400 && zeroLotRes.data?.code === 'INSUFFICIENT_MAIN_STOCK',
     `drain=${exactDrainRes.status}, zero=${zeroLotRes.status}`);
 
+  await api('POST', '/api/stock/initial-count', {
+    drugcode: '0004', drugname: 'Pre-Count Withdrawal Guard Drug',
+    lots: [{ lotno: 'LOT-AUTO', dateexpire: '', amount: 23, costprice: 1 }],
+    countDate: '2026-11-15', countedBy: 'tester'
+  }, STAFF_TOKEN);
+  const preCountRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0004', drugname: 'Pre-Count Withdrawal Guard Drug',
+    lotno: 'LOT-AUTO', dateexpire: '', amount: 4, date: '2026-10-19', note: 'ทดสอบเบิกก่อนวันนับ'
+  }, STAFF_TOKEN);
+  const postCountRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0004', drugname: 'Pre-Count Withdrawal Guard Drug',
+    lotno: 'LOT-AUTO', dateexpire: '', amount: 4, date: '2026-11-16', note: 'เบิกหลังวันนับ'
+  }, STAFF_TOKEN);
+  log('SUBSTOCK GUARD: เบิกย้อนหลังก่อนวันนับสต็อก (2026-10-19 < 2026-11-15) → บล็อก HTTP 400 (DATE_BEFORE_COUNT_DATE), หลังวันนับตัดเหลือ 19',
+    preCountRes.status === 400 &&
+    preCountRes.data?.code === 'DATE_BEFORE_COUNT_DATE' &&
+    postCountRes.status === 200 &&
+    postCountRes.data?.data?.hybridSummary?.mainStoreBalance === 19,
+    `pre=${preCountRes.status}:${preCountRes.data?.code}, remain=${postCountRes.data?.data?.hybridSummary?.mainStoreBalance}`);
+
   // ---------- 12.9 Fiscal Year Management & Carry-Forward Rollover (30 ก.ย. -> 1 ต.ค.) ----------
   // ตั้งยอดนับ 0002 ต้นปีงบ 2570 (2026-10-01) = 1000, บวกใบรับ +200 (today=2026-11-25), เบิกคลังใน 2026-10-15 = -300 -> คงเหลือ 30 ก.ย. 2570 = 900
   await api('POST', '/api/stock/initial-count', {
