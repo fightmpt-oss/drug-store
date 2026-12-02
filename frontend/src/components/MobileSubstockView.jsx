@@ -21,8 +21,15 @@ import {
   Home
 } from 'lucide-react';
 import { api } from '../services/api';
+import { decodeQrFromImageFile } from '../utils/qrPhotoDecoder';
 
 export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }) {
+  const canUseLiveCamera = Boolean(
+    typeof window !== 'undefined' &&
+    window.isSecureContext &&
+    navigator.mediaDevices &&
+    navigator.mediaDevices.getUserMedia
+  );
   const [currentDrugCode, setCurrentDrugCode] = useState(initialDrugCode || '');
   const [drugInfo, setDrugInfo] = useState(null);
   const [loading, setLoading] = useState(Boolean(initialDrugCode));
@@ -312,149 +319,55 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
     setShowScanner(false);
   };
 
-  // ระบบถอดรหัสภาพถ่ายขั้นสูง (Multi-Engine: BarcodeDetector + Multi-scale jsQR + High-Contrast Center Crop)
-  // ใช้ ObjectURL แทน Base64 เพื่อป้องกัน iOS Safari หน่วยความจำเต็ม และดัก onerror ชัดเจน
-  const tryDecodeCanvas = (canvas, enhanceContrast = false) => {
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return null;
-    const imgData = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    if (enhanceContrast) {
-      const d = imgData.data;
-      let minL = 255;
-      let maxL = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        if (lum < minL) minL = lum;
-        if (lum > maxL) maxL = lum;
-      }
-      const range = Math.max(1, maxL - minL);
-      for (let i = 0; i < d.length; i += 4) {
-        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-        const stretched = ((lum - minL) * 255) / range;
-        const val = stretched < 118 ? 0 : stretched > 142 ? 255 : stretched;
-        d[i] = val;
-        d[i + 1] = val;
-        d[i + 2] = val;
-      }
-    }
-    const res = jsQR(imgData.data, imgData.width, imgData.height, {
-      inversionAttempts: 'attemptBoth'
-    });
-    return res && res.data ? res.data : null;
-  };
-
-  const handlePhotoScan = (e) => {
+  // ระบบถอดรหัสภาพถ่ายขั้นสูง (C++ ZXing-cpp WASM Offline บน LAN + Native BarcodeDetector + HEIC/EXIF Canvas + jsQR Fallback)
+  const handlePhotoScan = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setDecodingPhoto(true);
     setError(null);
 
-    const objectUrl = URL.createObjectURL(file);
-    const img = new Image();
-
-    img.onerror = () => {
-      try { URL.revokeObjectURL(objectUrl); } catch (err) {}
-      setDecodingPhoto(false);
-      setError('ไม่สามารถเปิดไฟล์ภาพจากกล้องได้ (หาก iPhone บันทึกเป็น HEIC แนะนำใช้แอปกล้องปกติของ iPhone ส่องป้าย QR ที่ชั้นยาโดยตรง)');
-    };
-
-    img.onload = async () => {
-      try {
-        let decodedRaw = null;
-        const naturalW = img.naturalWidth || img.width;
-        const naturalH = img.naturalHeight || img.height;
-
-        // ขั้นที่ 1: Native BarcodeDetector (Android Chrome / เบราว์เซอร์ที่รองรับ)
-        if ('BarcodeDetector' in window) {
-          try {
-            const detector = new window.BarcodeDetector({ formats: ['qr_code'] });
-            const barcodes = await detector.detect(img);
-            if (barcodes.length > 0 && barcodes[0].rawValue) {
-              decodedRaw = barcodes[0].rawValue;
-            }
-          } catch (err) {}
-        }
-
-        // ขั้นที่ 2: Full-frame multi-scale jsQR
-        if (!decodedRaw && naturalW > 0 && naturalH > 0) {
-          const testSizes = [1200, 800, 1600, 500];
-          for (const maxDim of testSizes) {
-            let w = naturalW;
-            let h = naturalH;
-            if (w > maxDim || h > maxDim) {
-              if (w > h) {
-                h = Math.max(1, Math.round((h * maxDim) / w));
-                w = maxDim;
-              } else {
-                w = Math.max(1, Math.round((w * maxDim) / h));
-                h = maxDim;
-              }
-            }
-            const canvas = document.createElement('canvas');
-            canvas.width = w;
-            canvas.height = h;
-            const ctx = canvas.getContext('2d', { willReadFrequently: true });
-            ctx.drawImage(img, 0, 0, w, h);
-            decodedRaw = tryDecodeCanvas(canvas, false);
-            if (!decodedRaw && maxDim === 800) {
-              decodedRaw = tryDecodeCanvas(canvas, true);
-            }
-            if (decodedRaw) break;
-          }
-        }
-
-        // ขั้นที่ 3: Multi-level center crops (72%, 52%, 36%) สำหรับป้าย QR ขนาดเล็กหรือถ่ายจากจอคอมพ์
-        if (!decodedRaw && naturalW > 200 && naturalH > 200) {
-          const cropRatios = [0.72, 0.52, 0.36];
-          for (const ratio of cropRatios) {
-            try {
-              const cropSize = Math.max(120, Math.round(Math.min(naturalW, naturalH) * ratio));
-              const cropX = Math.max(0, Math.round((naturalW - cropSize) / 2));
-              const cropY = Math.max(0, Math.round((naturalH - cropSize) / 2));
-              const canvas = document.createElement('canvas');
-              canvas.width = 720;
-              canvas.height = 720;
-              const ctx = canvas.getContext('2d', { willReadFrequently: true });
-              ctx.drawImage(img, cropX, cropY, cropSize, cropSize, 0, 0, 720, 720);
-              decodedRaw = tryDecodeCanvas(canvas, false) || tryDecodeCanvas(canvas, true);
-              if (decodedRaw) break;
-            } catch (err) {}
-          }
-        }
-
-        if (decodedRaw) {
-          stopCamera();
-          const nextCode = parseDrugCodeFromUrlOrText(decodedRaw);
-          if (nextCode) {
-            setCurrentDrugCode(nextCode);
-          } else {
-            setError(`QR Code ที่สแกนได้ (${decodedRaw}) ไม่ใช่รูปแบบรหัสยา`);
-          }
+    try {
+      const result = await decodeQrFromImageFile(file);
+      if (result?.text) {
+        stopCamera();
+        const nextCode = parseDrugCodeFromUrlOrText(result.text);
+        if (nextCode) {
+          setCurrentDrugCode(nextCode);
         } else {
-          setError('อ่าน QR Code จากภาพไม่สำเร็จ — ลองขยับเข้าใกล้ป้าย QR มากขึ้น หรือเปิดแอปกล้องปกติของ iPhone ส่องป้าย QR ที่ติดชั้นยาโดยตรงครับ');
+          setError(`QR Code ที่สแกนได้ (${result.text}) ไม่ใช่รูปแบบรหัสยา`);
         }
-      } catch (err) {
-        setError('เกิดข้อผิดพลาดในการประมวลผลรูปภาพ');
-      } finally {
-        try { URL.revokeObjectURL(objectUrl); } catch (err) {}
-        setDecodingPhoto(false);
+      } else {
+        setError(
+          result?.error ||
+          'อ่าน QR Code จากภาพไม่สำเร็จ — ลองขยับเข้าใกล้ป้าย QR ให้เห็นเต็มกรอบ หรือใช้แอปกล้องปกติของ iPhone ส่องป้าย QR ที่ติดชั้นยาโดยตรงครับ'
+        );
       }
-    };
-
-    img.src = objectUrl;
-    e.target.value = '';
+    } catch (err) {
+      setError('เกิดข้อผิดพลาดในการประมวลผลรูปภาพ');
+    } finally {
+      setDecodingPhoto(false);
+    }
   };
 
   return (
     <div className="min-h-[100dvh] w-full bg-slate-100 flex flex-col text-slate-900 overflow-x-hidden select-none font-['Noto_Sans_Thai',sans-serif] noto-sans-thai">
       <canvas ref={canvasRef} className="hidden" />
       <input
+        id="mobile-qr-photo-input"
         ref={fileInputRef}
         type="file"
         accept="image/*"
         capture="environment"
         onChange={handlePhotoScan}
-        className="hidden"
+        className="sr-only"
+      />
+      <input
+        id="mobile-qr-gallery-input"
+        type="file"
+        accept="image/*"
+        onChange={handlePhotoScan}
+        className="sr-only"
       />
 
       {/* Top Mobile App Bar (Sticky, compact, never wraps Thai title on narrow Android screens) */}
@@ -481,7 +394,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                 <Camera className="w-3.5 h-3.5 shrink-0" />
                 <span>สแกนยาอื่น</span>
               </button>
-            ) : (
+            ) : canUseLiveCamera ? (
               <button
                 type="button"
                 onClick={startCamera}
@@ -490,6 +403,14 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                 <Camera className="w-3.5 h-3.5 shrink-0" />
                 <span>สแกน</span>
               </button>
+            ) : (
+              <label
+                htmlFor="mobile-qr-photo-input"
+                className="px-2 py-1 sm:px-2.5 bg-white text-emerald-800 rounded-lg text-[11px] sm:text-xs font-bold flex items-center space-x-1 shadow-xs whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
+              >
+                <Camera className="w-3.5 h-3.5 shrink-0" />
+                <span>สแกน</span>
+              </label>
             )}
             {onExitMobileMode && (
               <button
@@ -574,18 +495,32 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
             </div>
 
             <div className="pt-1 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setSuccessData(null);
-                  handleClearDrug();
-                  startCamera();
-                }}
-                className="flex-1 py-3 bg-white text-emerald-950 font-black text-sm rounded-xl shadow-md active:scale-95 transition-transform flex items-center justify-center space-x-1.5 cursor-pointer"
-              >
-                <Camera className="w-4 h-4 text-emerald-600" />
-                <span>📸 สแกนยาตัวต่อไป</span>
-              </button>
+              {canUseLiveCamera ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSuccessData(null);
+                    handleClearDrug();
+                    startCamera();
+                  }}
+                  className="flex-1 py-3 bg-white text-emerald-950 font-black text-sm rounded-xl shadow-md active:scale-95 transition-transform flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 text-emerald-600" />
+                  <span>📸 สแกนยาตัวต่อไป</span>
+                </button>
+              ) : (
+                <label
+                  htmlFor="mobile-qr-photo-input"
+                  onClick={() => {
+                    setSuccessData(null);
+                    handleClearDrug();
+                  }}
+                  className="flex-1 py-3 bg-white text-emerald-950 font-black text-sm rounded-xl shadow-md active:scale-95 transition-transform flex items-center justify-center space-x-1.5 cursor-pointer"
+                >
+                  <Camera className="w-4 h-4 text-emerald-600" />
+                  <span>📸 สแกนยาตัวต่อไป</span>
+                </label>
+              )}
 
               <button
                 type="button"
@@ -911,28 +846,47 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
 
               {/* 2 Primary Action Buttons */}
               <div className="space-y-2 pt-1">
-                <button
-                  type="button"
-                  onClick={startCamera}
-                  className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-xl font-black text-sm sm:text-base flex items-center justify-center space-x-2 shadow-md shadow-emerald-600/20 cursor-pointer transition-all"
-                >
-                  <Camera className="w-5 h-5" />
-                  <span>📸 เปิดกล้องสแกน QR Code</span>
-                </button>
+                {canUseLiveCamera ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={startCamera}
+                      className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-xl font-black text-sm sm:text-base flex items-center justify-center space-x-2 shadow-md shadow-emerald-600/20 cursor-pointer transition-all"
+                    >
+                      <Camera className="w-5 h-5" />
+                      <span>📸 เปิดกล้องสแกน QR Code</span>
+                    </button>
 
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 active:scale-98 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 cursor-pointer transition-all"
-                >
-                  <Camera className="w-4 h-4 text-emerald-400" />
-                  <span>📷 ถ่ายรูปป้ายยา (iPhone & Android)</span>
-                </button>
+                    <label
+                      htmlFor="mobile-qr-photo-input"
+                      className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 active:scale-98 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 cursor-pointer transition-all"
+                    >
+                      <Camera className="w-4 h-4 text-emerald-400" />
+                      <span>📷 ถ่ายรูปป้ายยา (iPhone & Android)</span>
+                    </label>
+                  </>
+                ) : (
+                  <>
+                    <label
+                      htmlFor="mobile-qr-photo-input"
+                      className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 active:scale-98 text-white rounded-xl font-black text-sm sm:text-base flex items-center justify-center space-x-2 shadow-md shadow-emerald-600/20 cursor-pointer transition-all"
+                    >
+                      <Camera className="w-5 h-5" />
+                      <span>📸 ถ่ายรูปป้าย QR เพื่อสแกน (กล้องมือถือ)</span>
+                    </label>
 
-                {typeof window !== 'undefined' && !window.isSecureContext && (
-                  <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
-                    📱 <b>iPhone แนะนำ:</b> เมื่อต่อผ่าน Wi-Fi (HTTP) ให้เปิด <b>แอปกล้องปกติของ iPhone</b> ส่องป้าย QR ที่ชั้นยาแล้วแตะแถบเหลืองเพื่อเปิดหน้าเบิกได้ทันที
-                  </p>
+                    <label
+                      htmlFor="mobile-qr-gallery-input"
+                      className="w-full py-2.5 px-4 bg-slate-800 hover:bg-slate-900 active:scale-98 text-white rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center space-x-2 cursor-pointer transition-all"
+                    >
+                      <Camera className="w-4 h-4 text-emerald-400" />
+                      <span>🖼️ เลือกรูปป้าย QR / ถ่ายภาพ</span>
+                    </label>
+
+                    <p className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5 leading-snug">
+                      📱 <b>เคล็ดลับ iPhone:</b> แตะปุ่มเขียวด้านบนเพื่อถ่ายป้าย QR <i>หรือ</i> เปิด <b>แอปกล้องปกติของ iPhone</b> ส่องป้าย QR ที่ชั้นยาแล้วแตะแถบเหลืองก็ได้ทันที
+                    </p>
+                  </>
                 )}
               </div>
             </div>

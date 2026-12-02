@@ -27,6 +27,7 @@ import {
   Calendar
 } from 'lucide-react';
 import { api } from '../services/api';
+import { decodeQrFromImageFile } from '../utils/qrPhotoDecoder';
 
 function formatThaiDateBe(isoStr) {
   if (!isoStr) return '';
@@ -320,48 +321,23 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     setCameraActive(false);
   };
 
-  // สแกน QR Code จากภาพถ่ายกล้องมือถือ (ทำงานได้ 100% แม้เปิดผ่าน HTTP LAN ธรรมดา!)
-  const handlePhotoCaptureScan = (e) => {
+  // สแกน QR Code จากภาพถ่ายกล้องมือถือ (C++ ZXing-cpp WASM Offline บน LAN + HEIC/EXIF + jsQR fallback)
+  const handlePhotoCaptureScan = async (e) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError(null);
-    const reader = new FileReader();
-    reader.onload = (ev) => {
-      const img = new Image();
-      img.onload = () => {
-        const canvas = document.createElement('canvas');
-        // ย่อขนาดภาพถ้ารูปจากกล้องมือถือใหญ่เกินไปเพื่อให้ถอดรหัสไวและแม่นยำ
-        const maxDim = 1200;
-        let w = img.width;
-        let h = img.height;
-        if (w > maxDim || h > maxDim) {
-          if (w > h) {
-            h = Math.round((h * maxDim) / w);
-            w = maxDim;
-          } else {
-            w = Math.round((w * maxDim) / h);
-            h = maxDim;
-          }
-        }
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        const imageData = ctx.getImageData(0, 0, w, h);
-        const code = jsQR(imageData.data, imageData.width, imageData.height, {
-          inversionAttempts: 'attemptBoth'
-        });
-        if (code && code.data) {
-          stopCamera();
-          handleLookupDrug(code.data.trim());
-        } else {
-          setError('ไม่พบ QR Code ในภาพที่ถ่าย กรุณาถ่ายให้เห็นกรอบ QR Code ชัดเจนอีกครั้ง');
-        }
-      };
-      img.src = ev.target.result;
-    };
-    reader.readAsDataURL(file);
-    e.target.value = '';
+    try {
+      const result = await decodeQrFromImageFile(file);
+      if (result?.text) {
+        stopCamera();
+        handleLookupDrug(result.text.trim());
+      } else {
+        setError(result?.error || 'ไม่พบ QR Code ในภาพที่ถ่าย กรุณาถ่ายให้เห็นกรอบ QR Code ชัดเจนอีกครั้ง');
+      }
+    } catch (err) {
+      setError('เกิดข้อผิดพลาดในการถอดรหัสภาพ QR Code');
+    }
   };
 
   const normalizeExp = (exp) => (exp && exp !== 'ไม่ระบุ' ? String(exp).trim() : '');
@@ -519,7 +495,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
         accept="image/*"
         capture="environment"
         onChange={handlePhotoCaptureScan}
-        className="hidden"
+        className="sr-only"
       />
 
       {/* Header & Mode Switcher */}
