@@ -677,6 +677,53 @@ async function run() {
     `status=${staffApplyRes.status}`
   );
 
+  // ---------- 15. FULL SNAPSHOT IMPORT (ย้ายข้อมูลจากเครื่องพัฒนาไป Server ผ่านหน้าเว็บ) ----------
+  const staffSnapRes = await api('POST', '/api/settings/backups/import-snapshot', { snapshot: { receipts: [] } }, STAFF_TOKEN);
+  log('SNAPSHOT IMPORT: staff เรียก import-snapshot → 403 (admin only)', staffSnapRes.status === 403, `status=${staffSnapRes.status}`);
+
+  const invalidSnapRes = await api('POST', '/api/settings/backups/import-snapshot', { snapshot: { hello: 'world' } }, TOKEN);
+  log('SNAPSHOT IMPORT: ไฟล์ Snapshot ไม่มีข้อมูลคลังยา → 400', invalidSnapRes.status === 400, `status=${invalidSnapRes.status}`);
+
+  const migratedSnapshot = {
+    version: '1.1.0',
+    stockCounts: {
+      '0099': {
+        drugcode: '0099',
+        drugname: 'Snapshot Migrated Drug 500 mg',
+        lots: [{ lotno: 'SNAP-01', dateexpire: '2028-05-01', amount: 777, costprice: 2.5 }],
+        totalAmount: 777,
+        countDate: '2026-10-01',
+        countedBy: 'migrator'
+      }
+    },
+    stockCountsAudit: [
+      { ts: '2026-10-01T09:00:00Z', countDate: '2026-10-01', drugcode: '0099', drugname: 'Snapshot Migrated Drug 500 mg', totalAmount: 777 }
+    ],
+    receipts: [
+      {
+        receiveno: 'SNAP-REC-999',
+        receivedate: '2026-11-02',
+        supplier: 'รพ.แม่ข่าย',
+        receiver: 'migrator',
+        items: [{ drugcode: '0099', drugname: 'Snapshot Migrated Drug 500 mg', lotno: 'SNAP-R1', dateexpire: '2028-09-01', amount: 250, costprice: 2.5 }]
+      }
+    ],
+    drugSettings: { '0099': { drugcode: '0099', isDualUnit: true, conversionFactor: 50, mainStoreUnit: 'กระปุก', counterUnit: 'ตลับ' } },
+    substockTransfers: [],
+    mappings: [{ hosdrugcode: 'H-0099', drugcode: '0099', drugname: 'Snapshot Migrated Drug 500 mg' }]
+  };
+  const validSnapRes = await api('POST', '/api/settings/backups/import-snapshot', { snapshot: migratedSnapshot, includeConfig: false }, TOKEN);
+  const icAfterSnap = await api('GET', '/api/stock/initial-count', null, TOKEN);
+  const recAfterSnap = await api('GET', '/api/excel/receipts?limit=50', null, TOKEN);
+  const snapRecFound = (recAfterSnap.data?.data || []).find(r => r.receiveno === 'SNAP-REC-999');
+  log('SNAPSHOT IMPORT: นำเข้า Snapshot สำเร็จและเห็นยอดนับ/ใบรับยาใหม่ทันทีโดยไม่ต้องรีสตาร์ท',
+    validSnapRes.status === 200 &&
+    validSnapRes.data?.success === true &&
+    icAfterSnap.data?.data?.countsMap?.['0099']?.totalAmount === 777 &&
+    Boolean(snapRecFound) && snapRecFound.items?.length === 1,
+    `count0099=${icAfterSnap.data?.data?.countsMap?.['0099']?.totalAmount}, recFound=${Boolean(snapRecFound)}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

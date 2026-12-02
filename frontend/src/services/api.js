@@ -560,6 +560,13 @@ export const api = {
     });
   },
 
+  async importBackupSnapshot(snapshot, includeConfig = false) {
+    return request('/settings/backups/import-snapshot', {
+      method: 'POST',
+      body: JSON.stringify({ snapshot, includeConfig })
+    });
+  },
+
   // Fiscal Years & Year-End Carry-Forward Rollover (เริ่มต้นปีงบประมาณใหม่)
   async getFiscalYears() {
     return request('/stock/fiscal-years');

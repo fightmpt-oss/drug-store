@@ -19,10 +19,16 @@ const BACKUP_DIR = path.join(PROJECT_ROOT, 'backup');
 const CATALOGUE_DIR = path.join(PROJECT_ROOT, 'drugcatalogue');
 const RECEIVED_PDF_DIR = path.join(PROJECT_ROOT, 'received_documents', 'pdf');
 const RECEIVED_EXCEL_DIR = path.join(PROJECT_ROOT, 'received_documents', 'excel');
-const LOCALDB_DIR = path.resolve(__dirname, '../data/localdb');
 const DATA_DIR = path.resolve(__dirname, '../data');
+const LOCALDB_DIR = process.env.JHCIS_DATA_DIR
+  ? path.resolve(process.env.JHCIS_DATA_DIR)
+  : path.resolve(__dirname, '../data/localdb');
+const MAPPINGS_FILE = process.env.JHCIS_DATA_DIR
+  ? path.join(LOCALDB_DIR, 'mappings.json')
+  : path.join(DATA_DIR, 'mappings.json');
 
 const CONFIG_FILES = [
+  ...(process.env.JHCIS_CONFIG_FILE ? [path.resolve(process.env.JHCIS_CONFIG_FILE)] : []),
   path.join(__dirname, '../../config.json'),
   path.join(PROJECT_ROOT, 'config.json'),
   path.join(__dirname, '../config.json')
@@ -247,7 +253,7 @@ function backupConfig(reason = 'อัปเดตการตั้งค่า
  */
 function backupMappings(reason = 'บันทึกการจับคู่ยา', actor = 'system') {
   ensureDir(BACKUP_DIR);
-  const mappingsPath = path.join(DATA_DIR, 'mappings.json');
+  const mappingsPath = MAPPINGS_FILE;
   if (!fs.existsSync(mappingsPath)) return null;
 
   try {
@@ -508,7 +514,7 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
   ensureDir(BACKUP_DIR);
   try {
     const snapshot = {
-      version: '1.0.0',
+      version: '1.1.0',
       createdAt: new Date().toISOString(),
       reason,
       actor,
@@ -519,10 +525,12 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
       config: null,
       mappings: [],
       drugSettings: {},
+      stockCounts: {},
       stockCountsSummary: {
         totalItems: 0,
         keys: []
       },
+      stockCountsAudit: [],
       receipts: [],
       receiptsSummary: {
         totalReceipts: 0,
@@ -543,7 +551,7 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
     }
 
     // 2. Mappings
-    const mappingsPath = path.join(DATA_DIR, 'mappings.json');
+    const mappingsPath = MAPPINGS_FILE;
     if (fs.existsSync(mappingsPath)) {
       try { snapshot.mappings = JSON.parse(fs.readFileSync(mappingsPath, 'utf8')); } catch (e) {}
     }
@@ -554,7 +562,7 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
       try { snapshot.drugSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch (e) {}
     }
 
-    // 4. Stock Counts
+    // 4. Stock Counts & Count Audit History
     const countsPath = path.join(LOCALDB_DIR, 'stock_counts.json');
     if (fs.existsSync(countsPath)) {
       try {
@@ -564,6 +572,14 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
           totalItems: Object.keys(counts).length,
           keys: Object.keys(counts).slice(0, 100)
         };
+      } catch (e) {}
+    }
+
+    const countsAuditPath = path.join(LOCALDB_DIR, 'stock_counts_audit.json');
+    if (fs.existsSync(countsAuditPath)) {
+      try {
+        const audit = JSON.parse(fs.readFileSync(countsAuditPath, 'utf8'));
+        if (Array.isArray(audit)) snapshot.stockCountsAudit = audit;
       } catch (e) {}
     }
 
@@ -688,6 +704,160 @@ function listBackups() {
   };
 }
 
+function writeJsonSafe(filePath, data) {
+  ensureDir(path.dirname(filePath));
+  const jsonStr = JSON.stringify(data, null, 2);
+  const tmp = `${filePath}.tmp`;
+  fs.writeFileSync(tmp, jsonStr, 'utf8');
+  try {
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    if (err.code === 'EPERM' || err.code === 'EBUSY') {
+      fs.copyFileSync(tmp, filePath);
+      try { fs.unlinkSync(tmp); } catch (e) {}
+    } else {
+      throw err;
+    }
+  }
+}
+
+function isPlainObject(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+/**
+ * 4a. นำเข้า/กู้คืนข้อมูลทั้งระบบจากไฟล์ Full Snapshot (.json)
+ * - คืนค่า stockCounts, stockCountsAudit, receipts, drugSettings, substockTransfers, adjustments, fiscalYears, mappings
+ * - ไม่เขียนทับ config การเชื่อมต่อ JHCIS (host/port/user/password/db) และไม่แตะต้อง 2FA (mfa_users.json) / sessions
+ * - Reload stores + mappings ในหน่วยความจำทันทีโดยไม่ต้องรีสตาร์ทเซิร์ฟเวอร์
+ */
+function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = false, skipPreBackup = false } = {}) {
+  if (!isPlainObject(snapshot)) {
+    const err = new Error('ไฟล์ Snapshot ไม่ถูกต้อง (ต้องเป็น JSON Object)');
+    err.status = 400;
+    throw err;
+  }
+
+  const recognizedKeys = [
+    'stockCounts',
+    'stockCountsAudit',
+    'receipts',
+    'mappings',
+    'drugSettings',
+    'substockTransfers',
+    'adjustments',
+    'fiscalYears'
+  ];
+  const hasAnySection = recognizedKeys.some(k => snapshot[k] !== undefined && snapshot[k] !== null);
+  if (!hasAnySection) {
+    const err = new Error('ไม่พบข้อมูลคลังยา (stockCounts, receipts, mappings ฯลฯ) ในไฟล์ Snapshot ที่อัปโหลด');
+    err.status = 400;
+    throw err;
+  }
+
+  // สำรองข้อมูลปัจจุบันเก็บไว้ก่อนเขียนทับ (ปลอดภัย สามารถย้อนกลับได้)
+  if (!skipPreBackup) {
+    try {
+      createFullSnapshot('สำรองข้อมูลอัตโนมัติก่อนนำเข้า/กู้คืน Full Snapshot', actor);
+    } catch (e) {
+      console.warn('[BACKUP] Pre-import snapshot failed (continuing restore):', e.message);
+    }
+  }
+
+  ensureDir(LOCALDB_DIR);
+
+  const summary = {
+    stockCounts: 0,
+    stockCountsAudit: 0,
+    receipts: 0,
+    receiptItems: 0,
+    mappings: 0,
+    drugSettings: 0,
+    substockTransfers: 0,
+    adjustments: 0,
+    fiscalYears: false
+  };
+
+  if (isPlainObject(snapshot.stockCounts)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'stock_counts.json'), snapshot.stockCounts);
+    summary.stockCounts = Object.keys(snapshot.stockCounts).length;
+  }
+
+  if (Array.isArray(snapshot.stockCountsAudit)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'stock_counts_audit.json'), snapshot.stockCountsAudit);
+    summary.stockCountsAudit = snapshot.stockCountsAudit.length;
+  }
+
+  if (Array.isArray(snapshot.receipts)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'receipts.json'), snapshot.receipts);
+    summary.receipts = snapshot.receipts.length;
+    summary.receiptItems = snapshot.receipts.reduce((s, r) => s + (Array.isArray(r?.items) ? r.items.length : 0), 0);
+  }
+
+  if (isPlainObject(snapshot.drugSettings)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'drug_settings.json'), snapshot.drugSettings);
+    summary.drugSettings = Object.keys(snapshot.drugSettings).length;
+  }
+
+  if (Array.isArray(snapshot.substockTransfers)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'substock_transfers.json'), snapshot.substockTransfers);
+    summary.substockTransfers = snapshot.substockTransfers.length;
+  }
+
+  if (Array.isArray(snapshot.adjustments)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'adjustments.json'), snapshot.adjustments);
+    summary.adjustments = snapshot.adjustments.length;
+  }
+
+  if (isPlainObject(snapshot.fiscalYears)) {
+    writeJsonSafe(path.join(LOCALDB_DIR, 'fiscal_years.json'), snapshot.fiscalYears);
+    summary.fiscalYears = true;
+  }
+
+  if (Array.isArray(snapshot.mappings)) {
+    writeJsonSafe(MAPPINGS_FILE, snapshot.mappings);
+    summary.mappings = snapshot.mappings.length;
+  }
+
+  // ถ้าเลือกนำเข้าข้อมูลหน่วยบริการด้วย ให้เอาเฉพาะข้อมูลหน่วยบริการ (ห้ามทับ host/port/user/password/database)
+  if (includeConfig && isPlainObject(snapshot.config)) {
+    const configPath = CONFIG_FILES.find(p => fs.existsSync(p)) || CONFIG_FILES[0];
+    if (configPath && fs.existsSync(configPath)) {
+      try {
+        const currentCfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+        const safeFields = ['pcucode', 'pcuname', 'pcuAddress', 'motherHospital', 'receiptSource'];
+        for (const f of safeFields) {
+          if (snapshot.config[f] !== undefined && snapshot.config[f] !== '') {
+            currentCfg[f] = snapshot.config[f];
+          }
+        }
+        writeJsonSafe(configPath, currentCfg);
+      } catch (e) {}
+    }
+  }
+
+  // Reload caches ทันทีเพื่อให้หน้าเว็บเห็นข้อมูลใหม่โดยไม่ต้องรีสตาร์ทเซิร์ฟเวอร์
+  try {
+    const localStore = require('./localStore');
+    if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
+  } catch (e) {}
+  try {
+    const db = require('../config/db');
+    if (typeof db.reloadMappings === 'function') db.reloadMappings();
+    if (includeConfig && typeof db.reloadConfig === 'function') {
+      Promise.resolve(db.reloadConfig()).catch(() => {});
+    }
+  } catch (e) {}
+
+  console.log(`[BACKUP] ✅ นำเข้า Full Snapshot สำเร็จโดย ${actor}: stockCounts=${summary.stockCounts}, receipts=${summary.receipts}, mappings=${summary.mappings}`);
+  return {
+    success: true,
+    type: 'full_snapshot',
+    summary,
+    message: `นำเข้าข้อมูลสำเร็จ! (สต็อกยกมา ${summary.stockCounts} รายการ, ใบรับยา ${summary.receipts} ใบ, ผูกยา ${summary.mappings} รายการ, ค่ายาเฉพาะ ${summary.drugSettings} รายการ) — ข้อมูลแสดงผลทันที`
+  };
+}
+
 /**
  * 4. กู้คืนไฟล์จากสำรอง
  */
@@ -699,6 +869,12 @@ function restoreFromBackup(filename, actor = 'admin') {
     const err = new Error(`ไม่พบไฟล์สำรอง "${safeFilename}" ในโฟลเดอร์ backup`);
     err.status = 404;
     throw err;
+  }
+
+  if (safeFilename.startsWith('full_snapshot_')) {
+    const raw = fs.readFileSync(sourcePath, 'utf8');
+    const parsed = JSON.parse(raw);
+    return restoreFromSnapshotObject(parsed, { actor, includeConfig: false });
   }
 
   if (safeFilename.startsWith('config_')) {
@@ -728,7 +904,8 @@ function restoreFromBackup(filename, actor = 'admin') {
 
   if (safeFilename.startsWith('mappings_')) {
     const raw = fs.readFileSync(sourcePath, 'utf8');
-    const mappingsPath = path.join(DATA_DIR, 'mappings.json');
+    const mappingsPath = MAPPINGS_FILE;
+    ensureDir(path.dirname(mappingsPath));
     fs.writeFileSync(mappingsPath, raw, 'utf8');
     try {
       const db = require('../config/db');
@@ -815,5 +992,6 @@ module.exports = {
   backupCatalogue,
   createFullSnapshot,
   listBackups,
-  restoreFromBackup
+  restoreFromBackup,
+  restoreFromSnapshotObject
 };

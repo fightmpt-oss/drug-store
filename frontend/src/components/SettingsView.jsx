@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Database,
   CheckCircle2,
@@ -14,6 +14,7 @@ import {
   Archive,
   FolderCheck,
   Download,
+  Upload,
   RefreshCw,
   FileText,
   RotateCcw,
@@ -56,6 +57,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   const [backupActionLoading, setBackupActionLoading] = useState(false);
   const [backupFilter, setBackupFilter] = useState('all');
   const [backupNotice, setBackupNotice] = useState(null);
+  const snapshotInputRef = useRef(null);
 
   // State สำหรับระบบอัปเดตอัตโนมัติ (GitHub Releases Auto-Update)
   const [updateState, setUpdateState] = useState(null);
@@ -238,6 +240,70 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
       setBackupNotice({ type: 'error', message: e.message || 'เกิดข้อผิดพลาดในการกู้คืน' });
     } finally {
       setBackupActionLoading(false);
+    }
+  };
+
+  const handleImportSnapshotFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    try {
+      const text = await file.text();
+      let parsed = null;
+      try {
+        parsed = JSON.parse(text);
+      } catch (parseErr) {
+        setBackupNotice({ type: 'error', message: `ไฟล์ "${file.name}" ไม่ใช่ JSON Snapshot ที่ถูกต้อง` });
+        return;
+      }
+
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        setBackupNotice({ type: 'error', message: `โครงสร้างไฟล์ "${file.name}" ไม่ถูกต้อง (ต้องเป็น Full Snapshot JSON)` });
+        return;
+      }
+
+      const hasAny = ['stockCounts', 'stockCountsAudit', 'receipts', 'mappings', 'drugSettings', 'substockTransfers', 'adjustments', 'fiscalYears']
+        .some(k => parsed[k] !== undefined && parsed[k] !== null);
+      if (!hasAny) {
+        setBackupNotice({ type: 'error', message: `ไม่พบข้อมูลคลังยาในไฟล์ "${file.name}" — กรุณาเลือกไฟล์ full_snapshot_*.json` });
+        return;
+      }
+
+      const countItems = parsed.stockCounts && typeof parsed.stockCounts === 'object' ? Object.keys(parsed.stockCounts).length : 0;
+      const receiptCount = Array.isArray(parsed.receipts) ? parsed.receipts.length : 0;
+      const mapCount = Array.isArray(parsed.mappings) ? parsed.mappings.length : 0;
+      const drugSettingCount = parsed.drugSettings && typeof parsed.drugSettings === 'object' ? Object.keys(parsed.drugSettings).length : 0;
+      const substockCount = Array.isArray(parsed.substockTransfers) ? parsed.substockTransfers.length : 0;
+
+      const confirmed = window.confirm(
+        `ยืนยันนำเข้าข้อมูลจากไฟล์ "${file.name}" ใช่หรือไม่?\n\n` +
+        `ข้อมูลที่จะถูกนำเข้าสู่เครื่องนี้:\n` +
+        `• สต็อกยกมา: ${countItems.toLocaleString()} รายการ\n` +
+        `• ใบรับยา: ${receiptCount.toLocaleString()} ใบ\n` +
+        `• การผูกยา: ${mapCount.toLocaleString()} รายการ\n` +
+        `• ค่ายาเฉพาะ (แบ่งบรรจุ): ${drugSettingCount.toLocaleString()} รายการ\n` +
+        `• ประวัติเบิกคลังใน: ${substockCount.toLocaleString()} รายการ\n\n` +
+        `🛡️ ปลอดภัย: การเชื่อมต่อ JHCIS (config.json) และบัญชี 2FA ของเครื่องนี้จะไม่ถูกเขียนทับ และระบบจะสำรอง Snapshot ปัจจุบันเก็บไว้ให้อัตโนมัติก่อนนำเข้า`
+      );
+      if (!confirmed) return;
+
+      setBackupActionLoading(true);
+      setBackupNotice(null);
+      const res = await api.importBackupSnapshot(parsed, false);
+      if (res && res.success) {
+        setBackupNotice({
+          type: 'success',
+          message: res.message || `นำเข้าข้อมูลจาก "${file.name}" สำเร็จเรียบร้อย! สามารถเปิดดูในเมนูตรวจนับ/ใบรับยา/แดชบอร์ดได้ทันที`
+        });
+        await loadBackups();
+      } else {
+        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถนำเข้าข้อมูลจากไฟล์ Snapshot ได้' });
+      }
+    } catch (err) {
+      setBackupNotice({ type: 'error', message: err.message || 'เกิดข้อผิดพลาดในการนำเข้าไฟล์ Snapshot' });
+    } finally {
+      setBackupActionLoading(false);
+      if (e.target) e.target.value = '';
     }
   };
 
@@ -877,7 +943,15 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
             </div>
           </div>
 
-          <div className="flex items-center space-x-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <input
+              ref={snapshotInputRef}
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportSnapshotFile}
+              className="hidden"
+            />
+
             <button
               type="button"
               onClick={loadBackups}
@@ -891,12 +965,29 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
 
             <button
               type="button"
+              onClick={() => {
+                if (user?.role !== 'admin') {
+                  setBackupNotice({ type: 'error', message: 'การนำเข้า Snapshot ต้องเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
+                  return;
+                }
+                snapshotInputRef.current?.click();
+              }}
+              disabled={backupActionLoading}
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
+              title="นำเข้าข้อมูลจากไฟล์ full_snapshot_*.json ที่ดาวน์โหลดจากเครื่องอื่น"
+            >
+              <Upload className="w-4 h-4 text-indigo-200" />
+              <span>นำเข้า Snapshot (.json)</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleCreateSnapshot}
               disabled={backupActionLoading}
-              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
+              className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
             >
               <Sparkles className="w-4 h-4 text-emerald-200" />
-              <span>{backupActionLoading ? 'กำลังสำรองข้อมูล...' : 'สำรองข้อมูลทั้งหมดเดี๋ยวนี้ (Snapshot)'}</span>
+              <span>{backupActionLoading ? 'กำลังดำเนินการ...' : 'สำรองข้อมูลทั้งหมดเดี๋ยวนี้ (Snapshot)'}</span>
             </button>
           </div>
         </div>
@@ -1038,7 +1129,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                           <Download className="w-3.5 h-3.5" />
                         </a>
 
-                        {['config', 'mappings', 'stock_counts'].includes(file.type) && !file.isLatest && (
+                        {['full_snapshot', 'config', 'mappings', 'stock_counts', 'receipts', 'drug_settings', 'substock_transfers', 'fiscal_years'].includes(file.type) && (!file.isLatest || file.type === 'full_snapshot') && (
                           <button
                             type="button"
                             onClick={() => handleRestore(file)}

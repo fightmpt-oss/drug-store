@@ -174,6 +174,23 @@ router.post('/backups/restore', requireAdmin, (req, res) => {
   }
 });
 
+// POST /api/settings/backups/import-snapshot — นำเข้าข้อมูลจากไฟล์ Full Snapshot (.json) ผ่านหน้าเว็บ (Admin only)
+router.post('/backups/import-snapshot', requireAdmin, (req, res) => {
+  try {
+    const { snapshot, includeConfig } = req.body || {};
+    if (!snapshot || typeof snapshot !== 'object') {
+      return res.status(400).json({ success: false, message: 'กรุณาเลือกไฟล์ Snapshot (.json) ที่ถูกต้อง' });
+    }
+    const result = backupService.restoreFromSnapshotObject(snapshot, {
+      actor: req.user?.username || 'admin',
+      includeConfig: Boolean(includeConfig)
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
 // -------------------------------------------------------------------------
 // ระบบตรวจสอบและอัปเดตเวอร์ชันผ่าน GitHub Releases (Auto-Update)
 // -------------------------------------------------------------------------
