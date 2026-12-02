@@ -17,11 +17,12 @@ import {
   Sparkles,
   Search,
   Smartphone,
-  ScanLine
+  ScanLine,
+  Home
 } from 'lucide-react';
 import { api } from '../services/api';
 
-export default function MobileSubstockView({ initialDrugCode }) {
+export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }) {
   const [currentDrugCode, setCurrentDrugCode] = useState(initialDrugCode || '');
   const [drugInfo, setDrugInfo] = useState(null);
   const [loading, setLoading] = useState(Boolean(initialDrugCode));
@@ -461,6 +462,17 @@ export default function MobileSubstockView({ initialDrugCode }) {
               >
                 <Camera className="w-3.5 h-3.5" />
                 <span>สแกน</span>
+              </button>
+            )}
+            {onExitMobileMode && (
+              <button
+                type="button"
+                onClick={onExitMobileMode}
+                className="px-2.5 py-1 bg-white/15 hover:bg-white/25 text-white border border-white/25 rounded-lg text-xs font-bold flex items-center space-x-1 cursor-pointer active:scale-95 transition-transform"
+                title="กลับไปหน้าหลักระบบคลังยา (Dashboard)"
+              >
+                <Home className="w-3.5 h-3.5" />
+                <span>หน้าหลัก</span>
               </button>
             )}
           </div>

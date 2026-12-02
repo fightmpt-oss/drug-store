@@ -17,13 +17,85 @@ import LoginModal from './components/LoginModal';
 import SafetyToastNotifier from './components/SafetyToastNotifier';
 import { api } from './services/api';
 
+const TAB_TO_PATH = {
+  dashboard: '/dashboard',
+  safety: '/safety',
+  'initial-count': '/initial-count',
+  import: '/import',
+  'substock-qr': '/drug-qr',
+  report: '/report',
+  mapping: '/mapping',
+  catalogue: '/catalogue',
+  settings: '/settings'
+};
+
+const PATH_TO_TAB = {
+  '/': 'dashboard',
+  '/index': 'dashboard',
+  '/home': 'dashboard',
+  '/dashboard': 'dashboard',
+  '/safety': 'safety',
+  '/initial-count': 'initial-count',
+  '/count': 'initial-count',
+  '/stock-count': 'initial-count',
+  '/import': 'import',
+  '/receipts': 'import',
+  '/drug-qr': 'substock-qr',
+  '/substock-qr': 'substock-qr',
+  '/substock': 'substock-qr',
+  '/report': 'report',
+  '/reports': 'report',
+  '/dispense': 'report',
+  '/mapping': 'mapping',
+  '/mappings': 'mapping',
+  '/catalogue': 'catalogue',
+  '/drug-catalogue': 'catalogue',
+  '/settings': 'settings'
+};
+
+function parseRouteFromLocation() {
+  try {
+    const rawPath = (typeof window !== 'undefined' ? window.location.pathname : '/') || '/';
+    const cleanPath = rawPath.length > 1 ? rawPath.replace(/\/+$/, '').toLowerCase() : '/';
+    const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
+
+    // Mobile Kiosk Mode: เฉพาะเมื่อ URL ระบุชัดว่าเป็นโหมดมือถือ (/m, /m/:code, /substock/m, ?mobile=1, ?mobile_token=..., ?scan=..., ?drug=...)
+    const mMatch = rawPath.match(/^\/(?:m|substock\/m)(?:\/([^/?#]+))?/i);
+    const scanParam = params.get('scan') || params.get('drug');
+    const hasMobileUrlFlag = Boolean(
+      mMatch ||
+      params.get('mobile_token') ||
+      params.get('mobile') === '1' ||
+      scanParam ||
+      params.get('tab') === 'substock-mobile' ||
+      (params.get('tab') === 'substock-qr' && params.has('mobile_token'))
+    );
+
+    if (hasMobileUrlFlag) {
+      const drugCode = (mMatch && mMatch[1]) ? decodeURIComponent(mMatch[1]) : (scanParam || null);
+      return { isMobile: true, tab: 'substock-qr', drugCode };
+    }
+
+    const tabParam = params.get('tab');
+    if (tabParam && TAB_TO_PATH[tabParam]) {
+      return { isMobile: false, tab: tabParam, drugCode: null };
+    }
+
+    const mappedTab = PATH_TO_TAB[cleanPath] || 'dashboard';
+    return { isMobile: false, tab: mappedTab, drugCode: null };
+  } catch (e) {
+    return { isMobile: false, tab: 'dashboard', drugCode: null };
+  }
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState('dashboard');
+  const [initialRoute] = useState(() => parseRouteFromLocation());
+  const [activeTab, setActiveTab] = useState(initialRoute.tab);
   const [user, setUser] = useState(null);
   const [dbConfig, setDbConfig] = useState(null);
   const [activeStockCardCode, setActiveStockCardCode] = useState(null);
   const [stockCardDateRange, setStockCardDateRange] = useState(null);
-  const [substockDrugCode, setSubstockDrugCode] = useState(null);
+  const [substockDrugCode, setSubstockDrugCode] = useState(initialRoute.drugCode);
   const [safetyAlertCount, setSafetyAlertCount] = useState(0);
   const [updateInfo, setUpdateInfo] = useState(null);
   const [dismissedUpdateTag, setDismissedUpdateTag] = useState(() => {
@@ -32,7 +104,6 @@ export default function App() {
   const [seenUpdatedVer, setSeenUpdatedVer] = useState(() => {
     try { return localStorage.getItem('jhcis_seen_updated_ver') || ''; } catch (e) { return ''; }
   });
-  const [exitMobileDirectMode, setExitMobileDirectMode] = useState(false);
   const [mobileSessionReady, setMobileSessionReady] = useState(() => {
     try {
       return Boolean(typeof window !== 'undefined' && localStorage.getItem('jhcis_token'));
@@ -41,40 +112,19 @@ export default function App() {
     }
   });
 
-  // ตรวจจับว่าเปิดมาด้วยการสแกน QR Code ประจำตัวยาโดยตรงหรือไม่ (/m/:drugcode หรือ ?scan=:drugcode)
-  const directScanDrugCode = (() => {
-    try {
-      const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
-      const mMatch = pathname.match(/^\/(?:m|substock)\/([^/?#]+)/i);
-      if (mMatch && mMatch[1]) return decodeURIComponent(mMatch[1]);
-      const searchParams = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-      const q = searchParams.get('scan') || searchParams.get('drug');
-      if (q) return q;
-    } catch (e) {}
-    return null;
-  })();
+  // ตรวจจับโหมดมือถือสแกนเบิกยาคลังใน (Mobile Kiosk Mode — ไม่จำค้างใน localStorage เพื่อให้เปิด / แล้วเข้า Dashboard เสมอ)
+  const [isMobileMode, setIsMobileMode] = useState(initialRoute.isMobile);
 
-  // ตรวจจับโหมดมือถือสแกนเบิกยาคลังใน (Mobile Kiosk Mode — ไม่แสดงเมนูอื่นใด)
-  const [isMobileMode, setIsMobileMode] = useState(() => {
+  const navigateToTab = (nextTab, { replace = false } = {}) => {
+    const tab = TAB_TO_PATH[nextTab] ? nextTab : 'dashboard';
+    setActiveTab(tab);
     try {
-      const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
-      if (pathname.startsWith('/m') || pathname.startsWith('/substock/m')) return true;
-      const params = new URLSearchParams(typeof window !== 'undefined' ? window.location.search : '');
-      if (
-        params.get('mobile_token') ||
-        params.get('mobile') === '1' ||
-        params.get('scan') ||
-        params.get('drug') ||
-        params.get('tab') === 'substock-mobile' ||
-        (params.get('tab') === 'substock-qr' && params.has('mobile_token'))
-      ) {
-        return true;
+      const targetPath = TAB_TO_PATH[tab];
+      if (window.location.pathname !== targetPath || window.location.search) {
+        window.history[replace ? 'replaceState' : 'pushState']({ tab }, '', targetPath);
       }
-      return localStorage.getItem('jhcis_mobile_mode') === 'true';
-    } catch (e) {
-      return false;
-    }
-  });
+    } catch (e) {}
+  };
 
   // Sidebar Pinned & Mobile Open States
   const [isSidebarPinned, setIsSidebarPinned] = useState(() => {
@@ -89,6 +139,18 @@ export default function App() {
   // Patient Dispense History State
   const [patientDispenseState, setPatientDispenseState] = useState(null);
 
+  // ซิงค์ URL เมื่อกด Back / Forward ในเบราว์เซอร์
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = parseRouteFromLocation();
+      setIsMobileMode(next.isMobile);
+      setActiveTab(next.tab);
+      setSubstockDrugCode(next.drugCode);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
   // Route guard: ถ้าไม่มี user (session) — แสดงหน้า login อย่างเดียว ไม่เรนเดอร์เนื้อหา
   useEffect(() => {
     (async () => {
@@ -101,30 +163,32 @@ export default function App() {
         const scanParam = params.get('scan') || params.get('drug');
         const isMobileParam = params.get('mobile') === '1';
 
-        if (mobileToken || isMobileParam || scanParam || (tabParam === 'substock-qr' && mobileToken)) {
+        if (mobileToken || isMobileParam || scanParam || params.get('tab') === 'substock-mobile' || (tabParam === 'substock-qr' && mobileToken)) {
           detectedMobile = true;
           setIsMobileMode(true);
-          localStorage.setItem('jhcis_mobile_mode', 'true');
-        }
-
-        if (mobileToken) {
-          localStorage.setItem('jhcis_token', mobileToken);
-        }
-        if (tabParam) {
-          setActiveTab(tabParam);
-        } else if (scanParam) {
-          setActiveTab('substock-qr');
-        }
-        if (scanParam) {
-          setSubstockDrugCode(scanParam);
-        }
-        if (mobileToken || tabParam || scanParam || isMobileParam) {
-          window.history.replaceState({}, document.title, window.location.pathname);
+          if (mobileToken) {
+            localStorage.setItem('jhcis_token', mobileToken);
+          }
+          if (scanParam) {
+            setSubstockDrugCode(scanParam);
+          }
+          const targetMobilePath = scanParam ? `/m/${encodeURIComponent(scanParam)}` : '/m';
+          window.history.replaceState({}, document.title, targetMobilePath);
+        } else {
+          // ล้างค่าค้างเดิม (legacy) เพื่อไม่ให้หน้า / ถูกขังอยู่ในโหมดมือถือ
+          try { localStorage.removeItem('jhcis_mobile_mode'); } catch (e) {}
+          if (tabParam && TAB_TO_PATH[tabParam]) {
+            setActiveTab(tabParam);
+            window.history.replaceState({ tab: tabParam }, '', TAB_TO_PATH[tabParam]);
+          } else if (scanParam) {
+            setSubstockDrugCode(scanParam);
+            setActiveTab('substock-qr');
+          }
         }
       } catch (e) {}
 
       // หากเข้ามาในโหมดมือถือ แต่ยังไม่มี session ในเครื่องมือถือ ให้ดึง Mobile Kiosk Session ทันที
-      if ((isMobileMode || detectedMobile || directScanDrugCode) && !localStorage.getItem('jhcis_token')) {
+      if ((initialRoute.isMobile || detectedMobile) && !localStorage.getItem('jhcis_token')) {
         try {
           const res = await fetch('/api/auth/mobile-kiosk-session');
           const data = await res.json();
@@ -146,8 +210,16 @@ export default function App() {
       if (token) {
         const me = await api.getMe();
         if (me.success) {
-          const saved = (() => { try { return JSON.parse(localStorage.getItem('jhcis_user') || 'null'); } catch (e) { return null; } })();
-          setUser(saved || me.user);
+          if (!(initialRoute.isMobile || detectedMobile) && me.user?.username === 'mobile_kiosk') {
+            try {
+              localStorage.removeItem('jhcis_token');
+              localStorage.removeItem('jhcis_user');
+            } catch (e) {}
+            setUser(null);
+          } else {
+            const saved = (() => { try { return JSON.parse(localStorage.getItem('jhcis_user') || 'null'); } catch (e) { return null; } })();
+            setUser(saved || me.user);
+          }
         } else {
           setUser(null);
         }
@@ -254,7 +326,7 @@ export default function App() {
   const handleOpenSubstockQr = (drugcode = null) => {
     setSubstockDrugCode(drugcode || null);
     setActiveStockCardCode(null);
-    setActiveTab('substock-qr');
+    navigateToTab('substock-qr');
   };
 
   const handleOpenPatientDispense = (drugcode, drugname, dateRange) => {
@@ -266,7 +338,7 @@ export default function App() {
   };
 
   const handleImportSuccess = () => {
-    setActiveTab('dashboard');
+    navigateToTab('dashboard');
   };
 
   const handleRequireRelogin = () => {
@@ -274,12 +346,28 @@ export default function App() {
     loadSettings();
   };
 
+  const handleExitMobileMode = () => {
+    try { localStorage.removeItem('jhcis_mobile_mode'); } catch (e) {}
+    setIsMobileMode(false);
+    setSubstockDrugCode(null);
+    setActiveTab('dashboard');
+    try { window.history.pushState({ tab: 'dashboard' }, '', '/dashboard'); } catch (e) {}
+    // ถ้า session ปัจจุบันเป็น mobile_kiosk แบบไม่ต้องรหัสผ่าน ให้ล้างออกเพื่อเข้าสู่หน้า Login ปกติ
+    if (user?.username === 'mobile_kiosk') {
+      try {
+        localStorage.removeItem('jhcis_token');
+        localStorage.removeItem('jhcis_user');
+      } catch (e) {}
+      setUser(null);
+    }
+  };
+
   const isLive = dbConfig?._mode === 'live';
   const isDemo = dbConfig?._mode === 'demo';
   const dbDown = dbConfig?._mode === 'live_unavailable';
 
   // ===== 1. Dedicated Mobile Kiosk Mode: แสดงเฉพาะหน้าจอสแกนเบิกยาคลังใน ไม่แสดงเมนูอื่นใด =====
-  if (isMobileMode && !exitMobileDirectMode) {
+  if (isMobileMode) {
     if (!mobileSessionReady) {
       return (
         <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
@@ -292,7 +380,8 @@ export default function App() {
     }
     return (
       <MobileSubstockView
-        initialDrugCode={directScanDrugCode || substockDrugCode}
+        initialDrugCode={substockDrugCode}
+        onExitMobileMode={handleExitMobileMode}
       />
     );
   }
@@ -320,7 +409,7 @@ export default function App() {
       {/* Left Auto-Hide Sidebar */}
       <Sidebar
         activeTab={activeTab}
-        setActiveTab={setActiveTab}
+        setActiveTab={navigateToTab}
         isPinned={isSidebarPinned}
         setIsPinned={setIsSidebarPinned}
         mobileOpen={mobileMenuOpen}
@@ -339,7 +428,7 @@ export default function App() {
         {/* Top Slim Navbar */}
         <Navbar
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
+          setActiveTab={navigateToTab}
           user={user}
           onLogout={handleLogout}
           dbConfig={dbConfig}
@@ -385,7 +474,7 @@ export default function App() {
                 <div className="flex items-center space-x-2">
                   <button
                     type="button"
-                    onClick={() => setActiveTab('settings')}
+                    onClick={() => navigateToTab('settings')}
                     className="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-bold text-[11px] transition-colors"
                   >
                     ดูรายละเอียด / อัปเดต
@@ -436,8 +525,8 @@ export default function App() {
               onLogout={handleLogout}
               onOpenStockCard={handleOpenStockCard}
               onOpenPatientDispense={handleOpenPatientDispense}
-              onNavigateToImport={() => setActiveTab('import')}
-              onNavigateToCount={() => setActiveTab('initial-count')}
+              onNavigateToImport={() => navigateToTab('import')}
+              onNavigateToCount={() => navigateToTab('initial-count')}
               onOpenSubstockQr={handleOpenSubstockQr}
               isSidebarPinned={isSidebarPinned}
             />
@@ -525,7 +614,7 @@ export default function App() {
       {/* Real-time Safety Toast Notifier (Facebook style corner toast + Windows desktop notification) */}
       <SafetyToastNotifier
         user={user}
-        onNavigateSafety={() => setActiveTab('safety')}
+        onNavigateSafety={() => navigateToTab('safety')}
         onCountChange={(count) => setSafetyAlertCount(count)}
       />
 
