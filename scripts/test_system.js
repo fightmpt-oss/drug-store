@@ -838,6 +838,18 @@ async function run() {
     `totalAlertDrugs=${stockAlertsData?.totalAlertDrugs}, expired=${stockAlertsData?.expired?.count}, nearExpiry=${stockAlertsData?.nearExpiry?.count}, lowStock=${stockAlertsData?.lowStock?.count}`
   );
 
+  // ---------- 16d. QR LABELS CATEGORY & ACTIVE-ONLY FILTER ----------
+  const qrCatRes = await api('GET', '/api/stock/substock/qrcodes?drugTypeFilter=01&drugFlagFilter=1&limit=50', null, TOKEN);
+  const qrCatItems = qrCatRes.data?.data || [];
+  const allModernActive = qrCatItems.length > 0 && qrCatItems.every(i => i.drugtype === '01' && i.drugflag === '1');
+  log('QR CATEGORY FILTER: คืนเฉพาะหมวดยาแผนปัจจุบัน (01) และสถานะมีใช้ (1) พร้อม categoryCounts',
+    qrCatRes.status === 200 &&
+    qrCatRes.data?.success === true &&
+    allModernActive &&
+    typeof qrCatRes.data?.categoryCounts?.['01'] === 'number',
+    `count=${qrCatItems.length}, cat01=${qrCatRes.data?.categoryCounts?.['01']}, catOther=${qrCatRes.data?.categoryCounts?.other}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

@@ -768,6 +768,7 @@ async function getDrugStockSummary(filters = {}) {
     contraceptiveDrugs: drugMetrics.filter(d => d.drugtype === '04' && flagMatcher(d)).length,
     materialDrugs: drugMetrics.filter(d => (d.drugtype === '03' || d.drugtype === '11') && flagMatcher(d)).length,
     serviceItems: drugMetrics.filter(d => (d.drugtype === '06' || d.drugtype === '07') && flagMatcher(d)).length,
+    otherItems: drugMetrics.filter(d => !['01', '10', '03', '11', '05', '04'].includes(String(d.drugtype || '').trim()) && flagMatcher(d)).length,
     antibioticDrugs: drugMetrics.filter(d => d.isAntibiotic && flagMatcher(d)).length,
     dentalDrugs: drugMetrics.filter(d => d.isDental && flagMatcher(d)).length,
     lowStock: drugMetrics.filter(d => d.statuses.some(s => s.code === 'LOW_STOCK')).length,
@@ -816,6 +817,7 @@ async function getDrugStockSummary(filters = {}) {
         if (cat === '01_10') return d.drugtype === '01' || d.drugtype === '10';
         if (cat === '03_11') return d.drugtype === '03' || d.drugtype === '11';
         if (cat === '02_07') return d.drugtype === '02' || d.drugtype === '07' || d.drugtype === '06';
+        if (cat === 'other') return !['01', '10', '03', '11', '05', '04'].includes(String(d.drugtype || '').trim());
         if (cat === 'antibio') return Boolean(d.isAntibiotic);
         if (cat === 'dental') return Boolean(d.isDental);
         return (d.drugtype || '') === cat;

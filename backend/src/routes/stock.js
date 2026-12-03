@@ -543,17 +543,46 @@ router.delete('/substock/transfer/:id', async (req, res) => {
   }
 });
 
-// 5. สร้างป้าย QR Code ประจำตัวยาใน JHCIS สำหรับพิมพ์ติดหน้าชั้นวางยาคลังใน
+// 5. สร้างป้าย QR Code ประจำตัวยาใน JHCIS สำหรับพิมพ์ติดหน้าชั้นวางยาคลังใน (กรองเฉพาะสถานะมีใช้ + เลือกหมวดหมู่ได้)
 router.get('/substock/qrcodes', async (req, res) => {
   try {
     const port = Number(process.env.PORT) || Number(getConfig().appPort) || 5050;
     const bridge = await getMobileBridgeInfo({ port });
-    const { search = '', limit = 100, qrFormat = 'lan_url' } = req.query;
+    const {
+      search = '',
+      limit = 500,
+      qrFormat = 'lan_url',
+      drugTypeFilter = '01',
+      drugFlagFilter = '1'
+    } = req.query;
+
+    const rawTypeFilter = String(drugTypeFilter ?? '').trim();
+    const isEmptyCategory = rawTypeFilter === '' || rawTypeFilter === 'none';
+    const effectiveTypeFilter = isEmptyCategory ? 'all' : rawTypeFilter;
+    const effectiveFlagFilter = drugFlagFilter === 'all' || drugFlagFilter === '2' ? drugFlagFilter : '1';
+
     const QRCode = require('qrcode');
     const summary = await getStockCareSummary({
       pageSize: 'all',
-      drugFlagFilter: '1'
+      drugFlagFilter: effectiveFlagFilter,
+      drugTypeFilter: effectiveTypeFilter
     });
+
+    const sc = summary.summaryCounts || {};
+    const categoryCounts = {
+      '01': sc.modernDrugs || 0,
+      '10': sc.herbalDrugs || 0,
+      '03_11': sc.materialDrugs || 0,
+      '05': sc.vaccineDrugs || 0,
+      '04': sc.contraceptiveDrugs || 0,
+      other: sc.otherItems || 0,
+      activeTotal: sc.activeDrugs || 0
+    };
+
+    if (isEmptyCategory) {
+      return res.json({ success: true, total: 0, data: [], categoryCounts, bridge });
+    }
+
     let items = summary.items || [];
     if (search.trim()) {
       const q = search.trim().toLowerCase();
@@ -566,7 +595,7 @@ router.get('/substock/qrcodes', async (req, res) => {
       );
     }
 
-    const capped = items.slice(0, Math.min(500, Math.max(1, Number(limit) || 100)));
+    const capped = items.slice(0, Math.min(500, Math.max(1, Number(limit) || 500)));
     const results = await Promise.all(capped.map(async d => {
       let qrPayload = `JHCIS-DRUG:${d.drugcode}`;
       if (qrFormat === 'lan_url') {
@@ -586,7 +615,13 @@ router.get('/substock/qrcodes', async (req, res) => {
         drugcode: d.drugcode,
         drugname: d.drugname,
         drugnamethai: d.drugnamethai || '',
+        drugflag: d.drugflag || '1',
+        drugtype: d.drugtype || '',
+        drugtypeShortName: d.drugtypeShortName || '',
         drugunit: d.drugunit || 'หน่วย',
+        mainStoreUnit: d.mainStoreUnit || d.drugunit || 'หน่วย',
+        counterUnit: d.counterUnit || d.drugunit || 'หน่วย',
+        conversionFactor: d.conversionFactor || 1,
         hosdrugcode: d.hosdrugcode || '',
         hospitalDrugName: d.hospitalDrugName || '',
         mainStoreBalance: d.mainStoreBalance,
@@ -598,7 +633,7 @@ router.get('/substock/qrcodes', async (req, res) => {
       };
     }));
 
-    res.json({ success: true, total: items.length, data: results, bridge });
+    res.json({ success: true, total: items.length, data: results, categoryCounts, bridge });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
   }

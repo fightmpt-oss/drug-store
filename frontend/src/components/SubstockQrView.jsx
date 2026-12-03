@@ -40,6 +40,15 @@ function formatThaiDateBe(isoStr) {
   return `${d} ${months[m] || m} ${y + 543}`;
 }
 
+const QR_LABEL_CATEGORIES = [
+  { id: '01', label: 'ยาแผนปัจจุบัน', shortCode: '01' },
+  { id: '10', label: 'ยาสมุนไพร', shortCode: '10' },
+  { id: '03_11', label: 'เวชภัณฑ์มิใช่ยา/วัสดุ', shortCode: '03,11' },
+  { id: '05', label: 'วัคซีน', shortCode: '05' },
+  { id: '04', label: 'คุมกำเนิด', shortCode: '04' },
+  { id: 'other', label: 'อื่นๆ (หัตถการ/บริการ)', shortCode: 'อื่นๆ' }
+];
+
 export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user }) {
   const [activeSubTab, setActiveSubTab] = useState('scan'); // 'scan' | 'labels' | 'history'
   const [scanInput, setScanInput] = useState('');
@@ -104,6 +113,22 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
   const [qrSearch, setQrSearch] = useState('');
   const [onlyWithStock, setOnlyWithStock] = useState(false);
   const [qrFormat, setQrFormat] = useState('lan_url'); // 'lan_url' | 'standard'
+  const [selectedQrCategories, setSelectedQrCategories] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('jhcis_qr_categories_v1') || 'null');
+      if (Array.isArray(saved)) return saved;
+    } catch (e) {}
+    return ['01'];
+  });
+  const [qrCategoryCounts, setQrCategoryCounts] = useState({
+    '01': 0,
+    '10': 0,
+    '03_11': 0,
+    '05': 0,
+    '04': 0,
+    other: 0,
+    activeTotal: 0
+  });
   const [enlargedQr, setEnlargedQr] = useState(null);
   const [labelPreset, setLabelPreset] = useState(() => {
     try { return localStorage.getItem('jhcis_qr_label_preset') || 'thermal_50x25'; } catch (e) { return 'thermal_50x25'; }
@@ -133,11 +158,11 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
 
   useEffect(() => {
     if (activeSubTab === 'labels') {
-      loadQrCodes(qrSearch, qrFormat);
+      loadQrCodes(qrSearch, qrFormat, selectedQrCategories);
     } else if (activeSubTab === 'history') {
       loadTransferHistory();
     }
-  }, [activeSubTab, qrFormat]);
+  }, [activeSubTab, qrFormat, selectedQrCategories]);
 
   const loadMobileBridge = async (drugcode = null) => {
     try {
@@ -169,12 +194,20 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     } catch (e) {}
   };
 
-  const loadQrCodes = async (searchVal = qrSearch, formatVal = qrFormat) => {
+  const loadQrCodes = async (searchVal = qrSearch, formatVal = qrFormat, categoriesVal = selectedQrCategories) => {
     try {
       setLoadingQr(true);
-      const res = await api.getSubstockQrCodes({ search: searchVal, limit: 300, qrFormat: formatVal });
+      const cats = Array.isArray(categoriesVal) ? categoriesVal : selectedQrCategories;
+      const res = await api.getSubstockQrCodes({
+        search: searchVal,
+        limit: 500,
+        qrFormat: formatVal,
+        drugFlagFilter: '1',
+        drugTypeFilter: cats.length > 0 ? cats.join(',') : 'none'
+      });
       if (res.success) {
         setQrList(res.data || []);
+        if (res.categoryCounts) setQrCategoryCounts(res.categoryCounts);
         if (res.bridge) setMobileBridge(prev => ({ ...(prev || {}), ...res.bridge }));
       }
     } catch (e) {
@@ -507,6 +540,21 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
 
   const clearSelectedQr = () => {
     setSelectedQrCodes(new Set());
+  };
+
+  const toggleQrCategory = (catId) => {
+    setSelectedQrCategories(prev => {
+      const exists = prev.includes(catId);
+      const next = exists ? prev.filter(id => id !== catId) : [...prev, catId];
+      try { localStorage.setItem('jhcis_qr_categories_v1', JSON.stringify(next)); } catch (e) {}
+      return next;
+    });
+  };
+
+  const applyQrCategoryPreset = (ids) => {
+    const next = Array.isArray(ids) ? [...ids] : ['01'];
+    setSelectedQrCategories(next);
+    try { localStorage.setItem('jhcis_qr_categories_v1', JSON.stringify(next)); } catch (e) {}
   };
 
   const handlePrintLabels = (overrideItems = null) => {
@@ -1432,12 +1480,75 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
 
               <button
                 type="button"
-                onClick={() => loadQrCodes(qrSearch, qrFormat)}
+                onClick={() => loadQrCodes(qrSearch, qrFormat, selectedQrCategories)}
                 className="px-3 py-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center space-x-1 cursor-pointer shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>รีเฟรช</span>
               </button>
+            </div>
+
+            {/* แถวที่ 1.5: เลือกหมวดหมู่ยา/เวชภัณฑ์ (แสดงเฉพาะรายการสถานะ 1:มีใช้) */}
+            <div className="pt-3 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center flex-wrap gap-2">
+                  <span className="font-bold text-slate-700">หมวดหมู่ยา / เวชภัณฑ์:</span>
+                  <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200">
+                    เฉพาะสถานะ 1:มีใช้ ({Number(qrCategoryCounts.activeTotal || 0).toLocaleString()} รายการ)
+                  </span>
+                </div>
+                <div className="flex items-center gap-1.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => applyQrCategoryPreset(['01', '10', '03_11'])}
+                    className="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold transition-colors cursor-pointer"
+                  >
+                    ยา + สมุนไพร + เวชภัณฑ์
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => applyQrCategoryPreset(['01'])}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 font-semibold border border-emerald-200 transition-colors cursor-pointer"
+                  >
+                    เฉพาะยาแผนปัจจุบัน
+                  </button>
+                  {selectedQrCategories.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => applyQrCategoryPreset([])}
+                      className="px-2 py-1 rounded-lg text-slate-500 hover:text-rose-700 hover:bg-rose-50 font-semibold transition-colors cursor-pointer"
+                    >
+                      ล้างหมวด
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {QR_LABEL_CATEGORIES.map(cat => {
+                  const isActive = selectedQrCategories.includes(cat.id);
+                  const countVal = qrCategoryCounts[cat.id] ?? 0;
+                  return (
+                    <button
+                      key={cat.id}
+                      type="button"
+                      onClick={() => toggleQrCategory(cat.id)}
+                      className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        isActive
+                          ? 'bg-emerald-600 text-white border-emerald-700 shadow-2xs'
+                          : 'bg-slate-50 hover:bg-slate-100 text-slate-700 border-slate-200'
+                      }`}
+                    >
+                      <span>{isActive ? '✓' : '+'} {cat.label}</span>
+                      <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-extrabold ${
+                        isActive ? 'bg-white/20 text-white' : 'bg-white text-slate-600 border border-slate-200'
+                      }`}>
+                        {countVal}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* แถวที่ 2: ตั้งค่าพิมพ์สติกเกอร์ความร้อน (25x50 mm) และเลือกพิมพ์หลายรายการ */}
@@ -1520,6 +1631,15 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-500">
               กำลังสร้างป้าย QR Code สำหรับทะเบียนยา JHCIS...
             </div>
+          ) : selectedQrCategories.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-dashed border-slate-300 p-12 text-center space-y-2">
+              <div className="text-sm font-bold text-slate-700">ยังไม่ได้เลือกหมวดหมู่ยา/เวชภัณฑ์</div>
+              <p className="text-xs text-slate-500">กรุณากดเลือกอย่างน้อย 1 หมวดหมู่ด้านบน เช่น "ยาแผนปัจจุบัน", "ยาสมุนไพร" หรือ "เวชภัณฑ์มิใช่ยา/วัสดุ"</p>
+            </div>
+          ) : filteredQrList.length === 0 ? (
+            <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center text-xs text-slate-500">
+              ไม่พบรายการที่มีสถานะ 1:มีใช้ ในหมวดหมู่หรือเงื่อนไขที่เลือก
+            </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 print:grid-cols-3 print:gap-2">
               {filteredQrList.map(item => {
@@ -1558,6 +1678,11 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                           <span className="font-mono text-[11px] font-black px-1.5 py-0.2 bg-slate-900 text-white rounded break-all">
                             JHCIS: {item.drugcode}
                           </span>
+                          {item.drugtypeShortName && (
+                            <span className="text-[10px] font-bold px-1.5 py-0.2 bg-sky-50 text-sky-800 rounded border border-sky-200">
+                              {item.drugtypeShortName}
+                            </span>
+                          )}
                           {item.hosdrugcode && (
                             <span className="font-mono text-[10px] font-bold px-1 py-0.2 bg-slate-100 text-slate-700 rounded border border-slate-200">
                               รพ.: {item.hosdrugcode}
