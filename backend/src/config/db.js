@@ -50,8 +50,27 @@ if (process.env.JHCIS_MODE) {
 
 let pool = null;
 let isConnected = false;
+let initPoolPromise = null;
 let detectedPcuCode = ''; // ห้ามตั้งค่าปลอม — หน่วยอื่นจะแสดงรหัสผิด
 let schemaStatus = { checked: false, requiredMissing: [], optionalMissing: [], checkedAt: null };
+
+function isPoolClosed(p) {
+  return !p || Boolean(p._closed) || Boolean(p.pool && p.pool._closed);
+}
+
+function isRecoverableDbError(err) {
+  const msg = String(err?.message || '');
+  const code = String(err?.code || '');
+  return (
+    msg.includes('Pool is closed') ||
+    msg.includes('Cannot enqueue Query after invoking quit') ||
+    code === 'PROTOCOL_CONNECTION_LOST' ||
+    code === 'ECONNRESET' ||
+    code === 'EPIPE' ||
+    code === 'ETIMEDOUT' ||
+    code === 'ECONNREFUSED'
+  );
+}
 
 // ตารางที่ระบบต้องใช้ (ขาดตัวใด ฟีเจอร์ที่พึ่งตัวนั้นจะถูกปิด + แจ้งเตือนชัดเจน)
 const REQUIRED_TABLES = {
@@ -71,111 +90,134 @@ const OPTIONAL_TABLES = {
 };
 
 async function initPool(config = currentConfig) {
-  if (pool) {
-    try {
-      await pool.end();
-    } catch (e) {}
-    pool = null;
+  if (initPoolPromise) {
+    return initPoolPromise;
   }
 
-  if (config.mode === 'demo') {
-    isConnected = false;
-    schemaStatus = { checked: true, requiredMissing: [], optionalMissing: [], checkedAt: new Date().toISOString(), mode: 'demo' };
-    console.log('[JHCIS DB] Mode explicitly set to DEMO (ข้อมูลจำลอง — ไม่เกี่ยวกับฐานข้อมูลจริง)');
-    return null;
-  }
-
-  try {
-    pool = mysql.createPool({
-      host: config.host,
-      port: Number(config.port) || 3333,
-      user: config.user,
-      password: config.password,
-      database: config.database,
-      charset: config.charset || 'tis620',
-      waitForConnections: true,
-      connectionLimit: 10,
-      queueLimit: 0,
-      connectTimeout: 5000
-    });
-
-    const conn = await pool.getConnection();
-
-    // Detect pcucode และข้อมูลสถานพยาบาลจาก JHCIS อย่างแม่นยำ
-    let pcu = '';
-    let pcuName = '';
-    let pcuAddr = '';
-
-    // 1. ตรวจจากตาราง office (ฟิลด์ offid คือรหัส รพ.สต. 5 หลักมาตรฐานใน JHCIS)
-    try {
-      const [offRows] = await conn.query("SELECT offid FROM office WHERE offid IS NOT NULL AND offid != '' AND offid != '0000x' LIMIT 1");
-      if (offRows.length > 0 && offRows[0].offid) {
-        pcu = String(offRows[0].offid).trim();
+  initPoolPromise = (async () => {
+    if (config.mode === 'demo') {
+      const previousPool = pool;
+      pool = null;
+      isConnected = false;
+      schemaStatus = { checked: true, requiredMissing: [], optionalMissing: [], checkedAt: new Date().toISOString(), mode: 'demo' };
+      console.log('[JHCIS DB] Mode explicitly set to DEMO (ข้อมูลจำลอง — ไม่เกี่ยวกับฐานข้อมูลจริง)');
+      if (previousPool) {
+        previousPool.end().catch(() => {});
       }
-    } catch (e) {}
-
-    // 2. ถ้าไม่พบใน office ให้หาจากตาราง user โดยนับกลุ่มรหัสที่ใช้งานจริงสูงสุด (ข้ามค่า default/ขยะของ JHCIS เช่น !!!!!, 0000x)
-    if (!pcu) {
-      try {
-        const [userRows] = await conn.query(
-          "SELECT pcucode, COUNT(username) as cnt FROM user WHERE pcucode IS NOT NULL AND pcucode != '' AND pcucode NOT IN ('!!!!!', '0000x') GROUP BY pcucode ORDER BY cnt DESC LIMIT 1"
-        );
-        if (userRows.length > 0 && userRows[0].pcucode) {
-          pcu = String(userRows[0].pcucode).trim();
-        }
-      } catch (e) {}
+      return null;
     }
 
-    if (pcu) {
-      detectedPcuCode = pcu;
-      // 3. ดึงชื่อหน่วยบริการและที่อยู่จากตาราง chospital
+    let candidatePool = null;
+    try {
+      candidatePool = mysql.createPool({
+        host: config.host,
+        port: Number(config.port) || 3333,
+        user: config.user,
+        password: config.password,
+        database: config.database,
+        charset: config.charset || 'tis620',
+        waitForConnections: true,
+        connectionLimit: 10,
+        queueLimit: 0,
+        connectTimeout: 5000,
+        enableKeepAlive: true,
+        keepAliveInitialDelay: 10000
+      });
+
+      const conn = await candidatePool.getConnection();
+
+      // Detect pcucode และข้อมูลสถานพยาบาลจาก JHCIS อย่างแม่นยำ
+      let pcu = '';
+      let pcuName = '';
+      let pcuAddr = '';
+
+      // 1. ตรวจจากตาราง office (ฟิลด์ offid คือรหัส รพ.สต. 5 หลักมาตรฐานใน JHCIS)
       try {
-        const [hospRows] = await conn.query("SELECT hosname, address, mu FROM chospital WHERE hoscode = ? LIMIT 1", [pcu]);
-        if (hospRows.length > 0) {
-          pcuName = hospRows[0].hosname ? String(hospRows[0].hosname).trim() : '';
-          const h = hospRows[0];
-          pcuAddr = [h.address ? `เลขที่ ${h.address}` : '', h.mu ? `หมู่ที่ ${h.mu}` : ''].filter(Boolean).join(' ');
+        const [offRows] = await conn.query("SELECT offid FROM office WHERE offid IS NOT NULL AND offid != '' AND offid != '0000x' LIMIT 1");
+        if (offRows.length > 0 && offRows[0].offid) {
+          pcu = String(offRows[0].offid).trim();
         }
       } catch (e) {}
 
-      // ถ้า currentConfig ยังไม่มี pcucode หรือ pcucode เดิมไม่ตรงกับฐานข้อมูลใหม่ที่ต่ออยู่ ให้ปรับตามฐานจริงอัตโนมัติ
-      if (!currentConfig.pcucode || currentConfig.pcucode !== pcu) {
-        currentConfig.pcucode = pcu;
-        if (pcuName) currentConfig.pcuname = pcuName;
-        if (pcuAddr) currentConfig.pcuAddress = pcuAddr;
+      // 2. ถ้าไม่พบใน office ให้หาจากตาราง user โดยนับกลุ่มรหัสที่ใช้งานจริงสูงสุด (ข้ามค่า default/ขยะของ JHCIS เช่น !!!!!, 0000x)
+      if (!pcu) {
         try {
-          fs.writeFileSync(CONFIG_FILE, JSON.stringify(currentConfig, null, 2), 'utf8');
+          const [userRows] = await conn.query(
+            "SELECT pcucode, COUNT(username) as cnt FROM user WHERE pcucode IS NOT NULL AND pcucode != '' AND pcucode NOT IN ('!!!!!', '0000x') GROUP BY pcucode ORDER BY cnt DESC LIMIT 1"
+          );
+          if (userRows.length > 0 && userRows[0].pcucode) {
+            pcu = String(userRows[0].pcucode).trim();
+          }
         } catch (e) {}
       }
-    }
 
-    // Schema self-test: ตรวจว่าตารางที่จำเป็นครบหรือไม่
-    await checkSchema(conn);
+      if (pcu) {
+        detectedPcuCode = pcu;
+        // 3. ดึงชื่อหน่วยบริการและที่อยู่จากตาราง chospital
+        try {
+          const [hospRows] = await conn.query("SELECT hosname, address, mu FROM chospital WHERE hoscode = ? LIMIT 1", [pcu]);
+          if (hospRows.length > 0) {
+            pcuName = hospRows[0].hosname ? String(hospRows[0].hosname).trim() : '';
+            const h = hospRows[0];
+            pcuAddr = [h.address ? `เลขที่ ${h.address}` : '', h.mu ? `หมู่ที่ ${h.mu}` : ''].filter(Boolean).join(' ');
+          }
+        } catch (e) {}
 
-    conn.release();
-    isConnected = true;
-    currentConfig.mode = 'live';
-    const missing = schemaStatus.requiredMissing;
-    console.log(`[JHCIS DB] ✅ Connected to ${config.database}@${config.host}:${config.port} (PCU: ${detectedPcuCode || 'ไม่พบรหัสหน่วย'}${pcuName ? ' ' + pcuName : ''})`);
-    if (missing.length > 0) {
-      console.warn(`[JHCIS DB] ⚠️ ตารางที่จำเป็นขาด: ${missing.join(', ')} — ฟีเจอร์ที่เกี่ยวข้องจะถูกปิดพร้อมแจ้งเตือน`);
+        // ถ้า currentConfig ยังไม่มี pcucode หรือ pcucode เดิมไม่ตรงกับฐานข้อมูลใหม่ที่ต่ออยู่ ให้ปรับตามฐานจริงอัตโนมัติ
+        if (!currentConfig.pcucode || currentConfig.pcucode !== pcu) {
+          currentConfig.pcucode = pcu;
+          if (pcuName) currentConfig.pcuname = pcuName;
+          if (pcuAddr) currentConfig.pcuAddress = pcuAddr;
+          try {
+            fs.writeFileSync(CONFIG_FILE, JSON.stringify(currentConfig, null, 2), 'utf8');
+          } catch (e) {}
+        }
+      }
+
+      // Schema self-test: ตรวจว่าตารางที่จำเป็นครบหรือไม่
+      await checkSchema(conn);
+
+      conn.release();
+      const previousPool = pool;
+      pool = candidatePool;
+      isConnected = true;
+      currentConfig.mode = 'live';
+      if (previousPool && previousPool !== candidatePool) {
+        previousPool.end().catch(() => {});
+      }
+
+      const missing = schemaStatus.requiredMissing;
+      console.log(`[JHCIS DB] ✅ Connected to ${config.database}@${config.host}:${config.port} (PCU: ${detectedPcuCode || 'ไม่พบรหัสหน่วย'}${pcuName ? ' ' + pcuName : ''})`);
+      if (missing.length > 0) {
+        console.warn(`[JHCIS DB] ⚠️ ตารางที่จำเป็นขาด: ${missing.join(', ')} — ฟีเจอร์ที่เกี่ยวข้องจะถูกปิดพร้อมแจ้งเตือน`);
+      }
+      if (schemaStatus.optionalMissing.length > 0) {
+        console.warn(`[JHCIS DB] ℹ️ ตารางเสริมที่ไม่พบ: ${schemaStatus.optionalMissing.join(', ')}`);
+      }
+      return pool;
+    } catch (err) {
+      if (candidatePool) {
+        candidatePool.end().catch(() => {});
+      }
+      const previousPool = pool;
+      isConnected = false;
+      pool = null;
+      if (previousPool) {
+        previousPool.end().catch(() => {});
+      }
+      console.warn(`[JHCIS DB] ⚠️ Connection to live JHCIS failed: ${err.message}.`);
+      if (config.autoFallbackToDemo) {
+        console.log('[JHCIS DB] autoFallbackToDemo=true: ระบบจะทำงานโหมดจำลอง (แจ้งเตือนผู้ใช้ชัดเจนทุกหน้าจอ)');
+      } else {
+        console.log('[JHCIS DB] Live mode but DB unavailable — ระบบจะตอบ 503 และบล็อกการบันทึก (ไม่ fallback เอง)');
+      }
+      return null;
     }
-    if (schemaStatus.optionalMissing.length > 0) {
-      console.warn(`[JHCIS DB] ℹ️ ตารางเสริมที่ไม่พบ: ${schemaStatus.optionalMissing.join(', ')}`);
-    }
-    return pool;
-  } catch (err) {
-    isConnected = false;
-    pool = null;
-    console.warn(`[JHCIS DB] ⚠️ Connection to live JHCIS failed: ${err.message}.`);
-    if (config.autoFallbackToDemo) {
-      // เปิดได้เฉพาะเจตนาผู้ดูแล (config) — ค่า default คือ false
-      console.log('[JHCIS DB] autoFallbackToDemo=true: ระบบจะทำงานโหมดจำลอง (แจ้งเตือนผู้ใช้ชัดเจนทุกหน้าจอ)');
-    } else {
-      console.log('[JHCIS DB] Live mode but DB unavailable — ระบบจะตอบ 503 และบล็อกการบันทึก (ไม่ fallback เอง)');
-    }
-    return null;
-  }
+  })().finally(() => {
+    initPoolPromise = null;
+  });
+
+  return initPoolPromise;
 }
 
 async function checkSchema(conn) {
@@ -384,6 +426,50 @@ function assertDataAvailable(featureName = 'ฟีเจอร์นี้') {
   throw err;
 }
 
+// ตัวช่วยคืน Pool ที่กู้คืนตัวเองอัตโนมัติหาก Pool เก่าถูกปิดหรือการเชื่อมต่อ MySQL หลุด
+async function runWithResilientPool(method, args) {
+  if (isPoolClosed(pool) && currentConfig.mode === 'live') {
+    await initPool(currentConfig);
+  }
+  if (isPoolClosed(pool)) {
+    const err = new Error('ไม่สามารถเชื่อมต่อฐานข้อมูล JHCIS ได้ (Pool ไม่พร้อมใช้งาน)');
+    err.status = 503;
+    err.code = 'DB_UNAVAILABLE';
+    throw err;
+  }
+  try {
+    return await pool[method](...args);
+  } catch (err) {
+    if (currentConfig.mode === 'live' && isRecoverableDbError(err)) {
+      console.warn(`[JHCIS DB] ⚠️ "${err.message}" during ${method}() — reinitializing connection pool and retrying...`);
+      await initPool(currentConfig);
+      if (!isPoolClosed(pool)) {
+        return await pool[method](...args);
+      }
+    }
+    throw err;
+  }
+}
+
+const resilientPoolProxy = {
+  query: (...args) => runWithResilientPool('query', args),
+  execute: (...args) => runWithResilientPool('execute', args),
+  getConnection: (...args) => runWithResilientPool('getConnection', args),
+  end: async () => {
+    if (pool) {
+      const p = pool;
+      pool = null;
+      isConnected = false;
+      try { await p.end(); } catch (e) {}
+    }
+  }
+};
+
+function getPool() {
+  if (currentConfig.mode === 'demo' && !pool) return null;
+  return resilientPoolProxy;
+}
+
 module.exports = {
   initPool,
   testConnection,
@@ -394,7 +480,7 @@ module.exports = {
   memoryStore,
   saveMappings,
   reloadMappings,
-  getPool: () => pool,
+  getPool,
   getPcuCode: () => currentConfig.pcucode || detectedPcuCode,
   isLive,
   isDemo,

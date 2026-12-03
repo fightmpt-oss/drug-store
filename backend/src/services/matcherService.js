@@ -593,6 +593,7 @@ async function getAllJhcisDrugs() {
       return rows;
     } catch (err) {
       console.error('Error querying live cdrug:', err.message);
+      throw new Error(`อ่านทะเบียนยา cdrug จาก JHCIS ไม่สำเร็จ: ${err.message}`);
     }
   }
   return (memoryStore.drugs || []).map(d => ({ ...d, drugflag: d.drugflag || '1' }));

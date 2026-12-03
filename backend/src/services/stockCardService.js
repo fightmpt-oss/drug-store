@@ -1912,7 +1912,9 @@ async function getStockAlertsSummary() {
     drugTypeFilter: 'all'
   });
 
-  const drugs = Array.isArray(summary?.drugs) ? summary.drugs : [];
+  const drugs = Array.isArray(summary?.items)
+    ? summary.items
+    : (Array.isArray(summary?.drugs) ? summary.drugs : []);
 
   const expiredList = [];
   const nearExpiryList = [];

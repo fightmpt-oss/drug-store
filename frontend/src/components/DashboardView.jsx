@@ -76,6 +76,7 @@ export default function DashboardView({
 }) {
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState(null);
+  const [loadError, setLoadError] = useState(null);
   const [statusFilter, setStatusFilter] = useState(() => externalFilterRequest?.status || 'all');
   const [selectedCategories, setSelectedCategories] = useState(() => (
     externalFilterRequest?.status ? ALL_JHCIS_CATEGORIES.map(c => c.id) : ['01']
@@ -319,9 +320,13 @@ export default function DashboardView({
       });
       if (res.success) {
         setData(res.data);
+        setLoadError(null);
+      } else {
+        setLoadError(res.message || 'ไม่สามารถโหลดข้อมูลคลังยาจากเซิร์ฟเวอร์ได้');
       }
     } catch (err) {
       console.error('Error fetching stock overview:', err);
+      setLoadError(err?.message || 'เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์');
     } finally {
       setLoading(false);
     }
@@ -1197,6 +1202,27 @@ export default function DashboardView({
         </div>
 
       </div>
+
+      {/* Explicit Error Banner when JHCIS DB / API fails */}
+      {loadError && (
+        <div className="bg-rose-50 border border-rose-300 text-rose-900 rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-xs">
+          <div className="flex items-start gap-2.5">
+            <AlertOctagon className="w-5 h-5 text-rose-600 shrink-0 mt-0.5" />
+            <div className="text-xs sm:text-sm">
+              <div className="font-extrabold text-rose-950">โหลดข้อมูลคลังยาไม่สำเร็จ</div>
+              <div className="text-rose-800 mt-0.5">{loadError}</div>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => loadData(page, pageSize)}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold shadow-2xs shrink-0 cursor-pointer"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>ลองโหลดข้อมูลใหม่</span>
+          </button>
+        </div>
+      )}
 
       {/* Stock Health Status Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-3">
