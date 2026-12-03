@@ -24,10 +24,12 @@ import {
   Copy,
   ExternalLink,
   Image as ImageIcon,
-  Calendar
+  Calendar,
+  Eye
 } from 'lucide-react';
 import { api } from '../services/api';
 import { decodeQrFromImageFile } from '../utils/qrPhotoDecoder';
+import { LABEL_PRESETS, printDrugStickers } from '../utils/thermalLabelPrinter';
 
 function formatThaiDateBe(isoStr) {
   if (!isoStr) return '';
@@ -103,6 +105,12 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
   const [onlyWithStock, setOnlyWithStock] = useState(false);
   const [qrFormat, setQrFormat] = useState('lan_url'); // 'lan_url' | 'standard'
   const [enlargedQr, setEnlargedQr] = useState(null);
+  const [labelPreset, setLabelPreset] = useState(() => {
+    try { return localStorage.getItem('jhcis_qr_label_preset') || 'thermal_50x25'; } catch (e) { return 'thermal_50x25'; }
+  });
+  const [printCopies, setPrintCopies] = useState(1);
+  const [selectedQrCodes, setSelectedQrCodes] = useState(() => new Set());
+  const [showPrintPreview, setShowPrintPreview] = useState(false);
 
   // Transfer History state
   const [transfers, setTransfers] = useState([]);
@@ -473,6 +481,53 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
       );
     });
   }, [qrList, qrSearch, onlyWithStock]);
+
+  const selectedQrList = useMemo(() => {
+    if (selectedQrCodes.size === 0) return [];
+    return filteredQrList.filter(item => selectedQrCodes.has(item.drugcode));
+  }, [filteredQrList, selectedQrCodes]);
+
+  const handleChangeLabelPreset = (nextPreset) => {
+    setLabelPreset(nextPreset);
+    try { localStorage.setItem('jhcis_qr_label_preset', nextPreset); } catch (e) {}
+  };
+
+  const toggleSelectQr = (drugcode) => {
+    setSelectedQrCodes(prev => {
+      const next = new Set(prev);
+      if (next.has(drugcode)) next.delete(drugcode);
+      else next.add(drugcode);
+      return next;
+    });
+  };
+
+  const selectAllFilteredQr = () => {
+    setSelectedQrCodes(new Set(filteredQrList.map(i => i.drugcode)));
+  };
+
+  const clearSelectedQr = () => {
+    setSelectedQrCodes(new Set());
+  };
+
+  const handlePrintLabels = (overrideItems = null) => {
+    const targets = Array.isArray(overrideItems)
+      ? overrideItems
+      : (selectedQrList.length > 0 ? selectedQrList : filteredQrList);
+    if (targets.length === 0) return;
+
+    const copies = Math.max(1, Math.min(20, Number(printCopies) || 1));
+    const totalStickers = targets.length * copies;
+    const presetMeta = LABEL_PRESETS.find(p => p.id === labelPreset) || LABEL_PRESETS[0];
+
+    if (!Array.isArray(overrideItems) && presetMeta.isThermal && totalStickers > 30) {
+      const ok = window.confirm(
+        `คุณกำลังจะพิมพ์สติกเกอร์ความร้อน ${presetMeta.shortLabel} ทั้งหมด ${totalStickers} ดวง (${targets.length} รายการ × ${copies} ดวง)\n\nแนะนำให้ติ๊กเลือกเฉพาะยาที่ต้องการพิมพ์ หรือกดตกลงเพื่อพิมพ์ทั้งหมดเลยครับ`
+      );
+      if (!ok) return;
+    }
+
+    printDrugStickers(targets, { presetId: labelPreset, copies });
+  };
 
   const filteredTransfers = useMemo(() => {
     if (!historySearch.trim()) return transfers;
@@ -1337,59 +1392,127 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
       {/* ===================================================================== */}
       {activeSubTab === 'labels' && (
         <div className="space-y-4">
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 no-print">
-            <div className="flex flex-wrap items-center gap-3 flex-1">
-              <div className="relative w-full sm:w-64">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                <input
-                  type="text"
-                  value={qrSearch}
-                  onChange={(e) => setQrSearch(e.target.value)}
-                  placeholder="กรองชื่อยา หรือรหัสยา..."
-                  className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs bg-slate-50 focus:bg-white"
-                />
+          <div className="bg-white p-4 rounded-2xl border border-slate-200 space-y-3 no-print shadow-2xs">
+            {/* แถวที่ 1: ค้นหา + รูปแบบ QR + เฉพาะยาที่มีสต็อก + รีเฟรช */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-3 flex-1">
+                <div className="relative w-full sm:w-64">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={qrSearch}
+                    onChange={(e) => setQrSearch(e.target.value)}
+                    placeholder="กรองชื่อยา หรือรหัสยา..."
+                    className="w-full pl-9 pr-3 py-2 border border-slate-200 rounded-xl text-xs bg-slate-50 focus:bg-white"
+                  />
+                </div>
+
+                <div className="flex items-center space-x-1.5 text-xs">
+                  <span className="font-bold text-slate-700">รูปแบบ QR:</span>
+                  <select
+                    value={qrFormat}
+                    onChange={(e) => setQrFormat(e.target.value)}
+                    className="border-2 border-emerald-500 rounded-lg px-2.5 py-1.5 bg-emerald-50/40 text-emerald-950 font-bold text-xs focus:outline-none"
+                  >
+                    <option value="lan_url">📶 1. ลิงก์ Wi-Fi วงแลน ({mobileBridge?.primaryLanUrl || 'http://192.168.x.x:5050'}/m/... สแกนบนมือถือเบิกได้ทันที)</option>
+                    <option value="standard">🏷️ 2. รหัสมาตรฐาน JHCIS-DRUG (JHCIS-DRUG:รหัสยา สำหรับเครื่องยิงบาร์โค้ด USB 2D)</option>
+                  </select>
+                </div>
+
+                <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={onlyWithStock}
+                    onChange={(e) => setOnlyWithStock(e.target.checked)}
+                    className="rounded text-emerald-600 focus:ring-emerald-500"
+                  />
+                  <span>เฉพาะยาที่มีสต็อกคลังใน (&gt; 0)</span>
+                </label>
               </div>
 
-              <div className="flex items-center space-x-1.5 text-xs">
-                <span className="font-bold text-slate-700">รูปแบบ QR:</span>
-                <select
-                  value={qrFormat}
-                  onChange={(e) => setQrFormat(e.target.value)}
-                  className="border-2 border-emerald-500 rounded-lg px-2.5 py-1.5 bg-emerald-50/40 text-emerald-950 font-bold text-xs focus:outline-none"
-                >
-                  <option value="lan_url">📶 1. ลิงก์ Wi-Fi วงแลน ({mobileBridge?.primaryLanUrl || 'http://192.168.x.x:5050'}/m/... สแกนบนมือถือเบิกได้ทันที)</option>
-                  <option value="standard">🏷️ 2. รหัสมาตรฐาน JHCIS-DRUG (JHCIS-DRUG:รหัสยา สำหรับเครื่องยิงบาร์โค้ด USB 2D)</option>
-                </select>
-              </div>
-
-              <label className="flex items-center space-x-2 text-xs font-semibold text-slate-700 cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={onlyWithStock}
-                  onChange={(e) => setOnlyWithStock(e.target.checked)}
-                  className="rounded text-emerald-600 focus:ring-emerald-500"
-                />
-                <span>เฉพาะยาที่มีสต็อกคลังใน (&gt; 0)</span>
-              </label>
-            </div>
-
-            <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => loadQrCodes(qrSearch, qrFormat)}
-                className="px-3 py-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center space-x-1 cursor-pointer"
+                className="px-3 py-2 border border-slate-200 hover:bg-slate-50 rounded-xl text-xs font-semibold text-slate-700 flex items-center space-x-1 cursor-pointer shrink-0"
               >
                 <RefreshCw className="w-3.5 h-3.5" />
                 <span>รีเฟรช</span>
               </button>
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>พิมพ์ป้าย QR Code ({filteredQrList.length} รายการ)</span>
-              </button>
+            </div>
+
+            {/* แถวที่ 2: ตั้งค่าพิมพ์สติกเกอร์ความร้อน (25x50 mm) และเลือกพิมพ์หลายรายการ */}
+            <div className="pt-3 border-t border-slate-100 flex flex-col xl:flex-row items-stretch xl:items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2.5 text-xs">
+                <div className="flex items-center space-x-1.5">
+                  <span className="font-bold text-slate-700">ขนาดสติกเกอร์:</span>
+                  <select
+                    value={labelPreset}
+                    onChange={(e) => handleChangeLabelPreset(e.target.value)}
+                    className="border-2 border-indigo-500 rounded-lg px-2.5 py-1.5 bg-indigo-50/50 text-indigo-950 font-bold text-xs focus:outline-none cursor-pointer"
+                  >
+                    {LABEL_PRESETS.map(p => (
+                      <option key={p.id} value={p.id}>{p.label}</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center space-x-1.5">
+                  <span className="font-bold text-slate-700">จำนวนดวง/รายการ:</span>
+                  <select
+                    value={printCopies}
+                    onChange={(e) => setPrintCopies(Number(e.target.value) || 1)}
+                    className="border border-slate-300 rounded-lg px-2 py-1.5 bg-white text-slate-900 font-bold text-xs focus:outline-emerald-500 cursor-pointer"
+                  >
+                    {[1, 2, 3, 4, 5, 10].map(n => (
+                      <option key={n} value={n}>{n} ดวง</option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center space-x-1.5">
+                  <button
+                    type="button"
+                    onClick={selectAllFilteredQr}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px] transition-colors cursor-pointer"
+                  >
+                    เลือกทั้งหมด ({filteredQrList.length})
+                  </button>
+                  {selectedQrCodes.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearSelectedQr}
+                      className="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-semibold text-[11px] transition-colors cursor-pointer"
+                    >
+                      ล้างที่เลือก ({selectedQrList.length})
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowPrintPreview(true)}
+                  disabled={filteredQrList.length === 0}
+                  className="px-3 py-2 border border-indigo-200 bg-indigo-50 hover:bg-indigo-100 disabled:opacity-50 text-indigo-800 rounded-xl text-xs font-bold flex items-center space-x-1.5 cursor-pointer"
+                >
+                  <Eye className="w-4 h-4" />
+                  <span>ดูตัวอย่างก่อนพิมพ์</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handlePrintLabels()}
+                  disabled={filteredQrList.length === 0}
+                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white rounded-xl text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>
+                    {selectedQrList.length > 0
+                      ? `พิมพ์ที่เลือก (${selectedQrList.length * printCopies} ดวง)`
+                      : `พิมพ์ทั้งหมด (${filteredQrList.length * printCopies} ดวง)`}
+                  </span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -1399,69 +1522,92 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
             </div>
           ) : (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 print:grid-cols-3 print:gap-2">
-              {filteredQrList.map(item => (
-                <div
-                  key={item.drugcode}
-                  className="bg-white rounded-xl border border-slate-300 p-3 flex items-center gap-3 shadow-2xs break-inside-avoid"
-                >
-                  {item.qrDataUrl && (
-                    <button
-                      type="button"
-                      onClick={() => setEnlargedQr({
-                        qrDataUrl: item.qrDataUrl,
-                        qrPayload: item.qrPayload,
-                        legacyQrPayload: `JHCIS-DRUG:${item.drugcode}`,
-                        drugcode: item.drugcode,
-                        drugname: item.drugname
-                      })}
-                      title="คลิกขยายใหญ่เพื่อสแกนด้วย iPhone"
-                      className="shrink-0 rounded-lg border border-slate-100 hover:border-emerald-400 p-0.5 bg-white hover:shadow-xs transition-all cursor-pointer"
-                    >
-                      <img
-                        src={item.qrDataUrl}
-                        alt={item.drugcode}
-                        className="w-20 h-20 block"
-                        style={{ imageRendering: 'pixelated' }}
-                      />
-                    </button>
-                  )}
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center gap-1 flex-wrap">
-                      <span className="font-mono text-[11px] font-black px-1.5 py-0.2 bg-slate-900 text-white rounded">
-                        JHCIS: {item.drugcode}
-                      </span>
-                      {item.hosdrugcode && (
-                        <span className="font-mono text-[10px] font-bold px-1 py-0.2 bg-slate-100 text-slate-700 rounded border border-slate-200">
-                          รพ.: {item.hosdrugcode}
-                        </span>
-                      )}
-                    </div>
-                    <div className="text-xs font-extrabold text-slate-900 line-clamp-2 leading-snug" title={item.drugname}>
-                      {item.drugname}
-                    </div>
-                    <div className="text-[11px] text-slate-600 flex items-center justify-between flex-wrap gap-1">
-                      <span>คลังใน: <strong className="text-emerald-700 font-mono">{Number(item.mainStoreBalance || 0).toLocaleString()}</strong> {item.mainStoreUnit || item.drugunit}</span>
-                      {Number(item.conversionFactor) > 1 && (
-                        <span className="text-[10px] text-amber-800 font-bold bg-amber-50 px-1 py-0.2 rounded border border-amber-200">
-                          1 {item.mainStoreUnit || 'กระปุก'} = {item.conversionFactor} {item.counterUnit || 'ตลับ'}
-                        </span>
-                      )}
-                    </div>
-                    <div className="pt-1 no-print">
+              {filteredQrList.map(item => {
+                const isSelected = selectedQrCodes.has(item.drugcode);
+                return (
+                  <div
+                    key={item.drugcode}
+                    className={`bg-white rounded-xl border p-3 flex items-center gap-3 shadow-2xs break-inside-avoid transition-all ${
+                      isSelected ? 'border-emerald-500 ring-2 ring-emerald-200 bg-emerald-50/20' : 'border-slate-300'
+                    }`}
+                  >
+                    {item.qrDataUrl && (
                       <button
                         type="button"
-                        onClick={() => {
-                          setActiveSubTab('scan');
-                          handleLookupDrug(item.drugcode);
-                        }}
-                        className="w-full py-1 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded text-[11px] font-bold transition-colors cursor-pointer"
+                        onClick={() => setEnlargedQr({
+                          qrDataUrl: item.qrDataUrl,
+                          qrPayload: item.qrPayload,
+                          legacyQrPayload: `JHCIS-DRUG:${item.drugcode}`,
+                          drugcode: item.drugcode,
+                          drugname: item.drugname
+                        })}
+                        title="คลิกขยายใหญ่เพื่อสแกนด้วย iPhone"
+                        className="shrink-0 rounded-lg border border-slate-100 hover:border-emerald-400 p-0.5 bg-white hover:shadow-xs transition-all cursor-pointer"
                       >
-                        สแกน/เบิกยานี้
+                        <img
+                          src={item.qrDataUrl}
+                          alt={item.drugcode}
+                          className="w-20 h-20 block"
+                          style={{ imageRendering: 'pixelated' }}
+                        />
                       </button>
+                    )}
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-start justify-between gap-1">
+                        <div className="flex items-center gap-1 flex-wrap min-w-0">
+                          <span className="font-mono text-[11px] font-black px-1.5 py-0.2 bg-slate-900 text-white rounded break-all">
+                            JHCIS: {item.drugcode}
+                          </span>
+                          {item.hosdrugcode && (
+                            <span className="font-mono text-[10px] font-bold px-1 py-0.2 bg-slate-100 text-slate-700 rounded border border-slate-200">
+                              รพ.: {item.hosdrugcode}
+                            </span>
+                          )}
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={isSelected}
+                          onChange={() => toggleSelectQr(item.drugcode)}
+                          title="ติ๊กเลือกเพื่อพิมพ์เฉพาะรายการที่ต้องการ"
+                          className="w-4 h-4 rounded text-emerald-600 focus:ring-emerald-500 cursor-pointer shrink-0 no-print mt-0.5"
+                        />
+                      </div>
+                      <div className="text-xs font-extrabold text-slate-900 line-clamp-2 leading-snug" title={item.drugname}>
+                        {item.drugname}
+                      </div>
+                      <div className="text-[11px] text-slate-600 flex items-center justify-between flex-wrap gap-1">
+                        <span>คลังใน: <strong className="text-emerald-700 font-mono">{Number(item.mainStoreBalance || 0).toLocaleString()}</strong> {item.mainStoreUnit || item.drugunit}</span>
+                        {Number(item.conversionFactor) > 1 && (
+                          <span className="text-[10px] text-amber-800 font-bold bg-amber-50 px-1 py-0.2 rounded border border-amber-200">
+                            1 {item.mainStoreUnit || 'กระปุก'} = {item.conversionFactor} {item.counterUnit || 'ตลับ'}
+                          </span>
+                        )}
+                      </div>
+                      <div className="pt-1 flex items-center gap-1.5 no-print">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveSubTab('scan');
+                            handleLookupDrug(item.drugcode);
+                          }}
+                          className="flex-1 py-1 px-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded text-[11px] font-bold transition-colors cursor-pointer"
+                        >
+                          สแกน/เบิกยานี้
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handlePrintLabels([item])}
+                          title={`พิมพ์สติกเกอร์ (${LABEL_PRESETS.find(p => p.id === labelPreset)?.shortLabel || '50×25 มม.'})`}
+                          className="py-1 px-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded text-[11px] font-bold transition-colors flex items-center gap-1 cursor-pointer shrink-0"
+                        >
+                          <Printer className="w-3 h-3" />
+                          <span>พิมพ์</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -1657,6 +1803,173 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                 </div>
               )}
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ===================================================================== */}
+      {/* Modal ตัวอย่างสติกเกอร์ความร้อน (25x50 mm / 50x25 mm) ก่อนสั่งพิมพ์      */}
+      {/* ===================================================================== */}
+      {showPrintPreview && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-4 no-print"
+          onClick={() => setShowPrintPreview(false)}
+        >
+          <div
+            className="bg-white rounded-2xl max-w-lg w-full shadow-2xl border border-slate-200 overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-indigo-950 text-white px-5 py-3.5 flex items-center justify-between">
+              <div className="min-w-0 pr-2">
+                <div className="text-[11px] font-bold text-indigo-300">
+                  ตัวอย่างสติกเกอร์พร้อมพิมพ์เครื่องความร้อน (Thermal Sticker)
+                </div>
+                <div className="text-sm font-extrabold truncate">
+                  {LABEL_PRESETS.find(p => p.id === labelPreset)?.label}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPrintPreview(false)}
+                className="p-1.5 rounded-full bg-white/15 hover:bg-white/25 text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {(() => {
+              const previewItem = selectedQrList[0] || filteredQrList[0];
+              const targetCount = selectedQrList.length > 0 ? selectedQrList.length : filteredQrList.length;
+              const isPortrait = labelPreset === 'thermal_25x50';
+
+              if (!previewItem) {
+                return (
+                  <div className="p-6 text-center text-xs text-slate-500">
+                    ไม่พบรายการยาสำหรับแสดงตัวอย่าง
+                  </div>
+                );
+              }
+
+              return (
+                <div className="p-5 space-y-4">
+                  {/* Switch Orientation & Copies */}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs">
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">ขนาดสติกเกอร์</label>
+                      <select
+                        value={labelPreset}
+                        onChange={(e) => handleChangeLabelPreset(e.target.value)}
+                        className="w-full border-2 border-indigo-500 rounded-lg px-2.5 py-1.5 bg-indigo-50/40 text-indigo-950 font-bold text-xs cursor-pointer"
+                      >
+                        {LABEL_PRESETS.map(p => (
+                          <option key={p.id} value={p.id}>{p.shortLabel}</option>
+                        ))}
+                      </select>
+                    </div>
+                    <div>
+                      <label className="block font-bold text-slate-700 mb-1">จำนวนดวง/รายการ</label>
+                      <select
+                        value={printCopies}
+                        onChange={(e) => setPrintCopies(Number(e.target.value) || 1)}
+                        className="w-full border border-slate-300 rounded-lg px-2.5 py-1.5 bg-white text-slate-900 font-bold text-xs cursor-pointer"
+                      >
+                        {[1, 2, 3, 4, 5, 10].map(n => (
+                          <option key={n} value={n}>{n} ดวง</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Visual Scale Mockup (Zoomed 1.6x on screen for clarity) */}
+                  <div className="bg-slate-100 rounded-2xl border border-dashed border-slate-300 p-5 flex flex-col items-center justify-center gap-2">
+                    <span className="text-[11px] font-bold text-slate-500">
+                      ตัวอย่างสัดส่วนจริง ({isPortrait ? 'กว้าง 25 มม. × สูง 50 มม.' : labelPreset === 'thermal_50x25' ? 'กว้าง 50 มม. × สูง 25 มม.' : '1 ดวงบน A4 3 คอลัมน์'})
+                    </span>
+
+                    {isPortrait ? (
+                      <div className="bg-white border-2 border-slate-900 rounded-md shadow-md w-[150px] h-[300px] p-2.5 flex flex-col items-center justify-between text-center overflow-hidden">
+                        {previewItem.qrDataUrl && (
+                          <img
+                            src={previewItem.qrDataUrl}
+                            alt={previewItem.drugcode}
+                            className="w-[116px] h-[116px] block shrink-0"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        )}
+                        <div className="w-full space-y-1 flex-1 flex flex-col items-center justify-center overflow-hidden">
+                          <span className="bg-black text-white font-extrabold px-1.5 py-0.5 rounded text-[10px] max-w-full break-all leading-tight">
+                            JHCIS: {previewItem.drugcode}
+                          </span>
+                          <div className="text-xs font-extrabold text-black leading-tight line-clamp-3 break-words">
+                            {previewItem.drugname}
+                          </div>
+                        </div>
+                        <div className="w-full border-t border-dashed border-slate-400 pt-1 text-[10px] font-bold text-slate-900">
+                          {Number(previewItem.conversionFactor) > 1
+                            ? `1 ${previewItem.mainStoreUnit || 'กระปุก'} = ${previewItem.conversionFactor} ${previewItem.counterUnit || 'ตลับ'}`
+                            : `หน่วย: ${previewItem.mainStoreUnit || previewItem.drugunit || 'หน่วย'}`}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="bg-white border-2 border-slate-900 rounded-md shadow-md w-[300px] h-[150px] p-2.5 flex items-center gap-2.5 overflow-hidden">
+                        {previewItem.qrDataUrl && (
+                          <img
+                            src={previewItem.qrDataUrl}
+                            alt={previewItem.drugcode}
+                            className="w-[116px] h-[116px] block shrink-0"
+                            style={{ imageRendering: 'pixelated' }}
+                          />
+                        )}
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <span className="inline-block bg-black text-white font-extrabold px-1.5 py-0.5 rounded text-[10px] max-w-full break-all leading-tight">
+                            JHCIS: {previewItem.drugcode}
+                          </span>
+                          <div className="text-xs font-extrabold text-black leading-tight line-clamp-2 break-words">
+                            {previewItem.drugname}
+                          </div>
+                          <div className="text-[10px] font-bold text-slate-800 truncate">
+                            {Number(previewItem.conversionFactor) > 1
+                              ? `1 ${previewItem.mainStoreUnit || 'กระปุก'} = ${previewItem.conversionFactor} ${previewItem.counterUnit || 'ตลับ'}`
+                              : `หน่วย: ${previewItem.mainStoreUnit || previewItem.drugunit || 'หน่วย'}`}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Print Dialog Settings Tip */}
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 text-[11px] text-amber-950 space-y-1">
+                    <div className="font-extrabold">⚙️ คำแนะนำตอนกด Print ใน Chrome/Edge สำหรับเครื่องปริ้นสติกเกอร์:</div>
+                    <ul className="list-disc pl-4 space-y-0.5">
+                      <li><b>ขนาดกระดาษ (Paper size)</b>: เลือกสติกเกอร์ขนาด <b>{isPortrait ? '25 × 50 mm' : '50 × 25 mm'}</b></li>
+                      <li><b>ระยะขอบ (Margins)</b>: เลือก <b>ไม่มี (None)</b> • <b>มาตราส่วน (Scale)</b>: <b>100%</b></li>
+                      <li>ปิดตัวเลือก <b>ส่วนหัวและส่วนท้าย (Headers and footers)</b> เพื่อให้ QR ใหญ่เต็มดวงและคมชัด</li>
+                    </ul>
+                  </div>
+
+                  <div className="flex items-center justify-end gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setShowPrintPreview(false)}
+                      className="px-3.5 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      ปิด
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowPrintPreview(false);
+                        handlePrintLabels();
+                      }}
+                      className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center space-x-1.5 shadow-xs cursor-pointer"
+                    >
+                      <Printer className="w-4 h-4" />
+                      <span>สั่งพิมพ์ ({targetCount * printCopies} ดวง)</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
