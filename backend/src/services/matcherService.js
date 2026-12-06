@@ -664,23 +664,55 @@ function detectDualUnitRepack(item, matchedDrug, existingSettings = null) {
 }
 
 function detectFloorStockInfo(item, matchedDrug, existingSettings = null) {
+  if (existingSettings && existingSettings.isFloorStock === false) {
+    return null;
+  }
   if (existingSettings && existingSettings.isFloorStock) {
+    const usageType = existingSettings.usageType || 'procedure';
+    const defaultDept = usageType === 'nebulizer' ? 'ตู้เย็น / ห้องพ่นยา' : 'ห้องทำแผล/อุบัติเหตุฉุกเฉิน';
+    const budDays = Number(existingSettings.budDays) > 0 ? Number(existingSettings.budDays) : 0;
     return {
       isFloorStock: true,
-      usageType: existingSettings.usageType || 'procedure',
-      department: existingSettings.department || 'ห้องทำแผล/อุบัติเหตุฉุกเฉิน',
+      usageType,
+      department: existingSettings.department || defaultDept,
       mainStoreUnit: existingSettings.mainStoreUnit || 'ขวด',
-      description: existingSettings.procedureNotice || existingSettings.note || 'ยาหัตถการใช้ในห้องทำแผล — ตัดสต็อกคลังในตามจำนวนขวดที่เบิกจริง',
+      budDays,
+      description:
+        existingSettings.procedureNotice ||
+        existingSettings.note ||
+        (usageType === 'nebulizer'
+          ? `ยาพ่นขยายหลอดลมขวดใช้ร่วมหลายราย${budDays > 0 ? ` (หมดอายุหลังเปิดขวด ${budDays} วัน)` : ''} — ตัดสต็อกคลังในตามจำนวนขวดที่เบิกจริง`
+          : 'ยาหัตถการใช้ในห้องทำแผล — ตัดสต็อกคลังในตามจำนวนขวดที่เบิกจริง'),
       source: 'saved_settings'
     };
   }
-  const combined = `${item?.drugname || ''} ${matchedDrug?.drugname || ''}`.toLowerCase();
-  if (combined.includes('lidocaine') || combined.includes('ยาชา')) {
+
+  const drugCode = String(matchedDrug?.drugcode || item?.drugcode || '').trim();
+  const combined = `${item?.drugname || ''} ${matchedDrug?.drugname || ''} ${matchedDrug?.druggenericname || ''} ${matchedDrug?.drugnamethai || ''}`.toLowerCase();
+
+  // Salbutamol 5 mg/ml (20 ml) สำหรับผสมพ่นยา — แช่ตู้เย็น หลังเปิดขวดใช้ร่วมหลายราย หมดอายุหลังเปิด 30 วัน
+  const isSalbutamolName = /(salbutam[oa]l|venterol|ventolin)/i.test(combined);
+  const isSyrupOrMdi = /(syr|syrup|60\s*ml|น้ำเชื่อม|evohaler|mdi|puff|tab|เม็ด)/i.test(combined);
+  const isNebSolution = /(5\s*mg|20\s*ml|neb|respirator|solution|inh|พ่น)/i.test(combined);
+  if (drugCode === '100409000000700170781592' || (isSalbutamolName && isNebSolution && !isSyrupOrMdi)) {
+    return {
+      isFloorStock: true,
+      usageType: 'nebulizer',
+      department: 'ตู้เย็น / ห้องพ่นยา',
+      mainStoreUnit: 'ขวด',
+      budDays: 30,
+      description: 'ยาพ่นขยายหลอดลมขวด 20 ml (ผสม 1 ml + NSS 3 ml หรือตามน้ำหนักตัว) ใช้ร่วมหลายราย หมดอายุหลังเปิดขวด 30 วัน — ตัดสต็อกคลังในตามจำนวนขวดที่เบิกจริง ไม่หักลบยอดจ่ายรายคนจาก JHCIS',
+      source: 'auto_detected'
+    };
+  }
+
+  if (drugCode === '317' || combined.includes('lidocaine') || combined.includes('ยาชา')) {
     return {
       isFloorStock: true,
       usageType: 'procedure',
       department: 'ห้องทำแผล/อุบัติเหตุฉุกเฉิน',
       mainStoreUnit: 'ขวด',
+      budDays: 28,
       description: 'ยาหัตถการใช้ในห้องทำแผล (1 ขวด 20 ml ดูดฉีด 3-5 ml/เคส) — ตัดสต็อกคลังในตามจำนวนขวดที่เบิกจริง',
       source: 'auto_detected'
     };

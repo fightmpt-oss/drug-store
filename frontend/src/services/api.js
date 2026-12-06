@@ -208,6 +208,24 @@ export const api = {
     });
   },
 
+  async closeSubstockBottle(id, payload = {}) {
+    return request(`/stock/substock/transfer/${encodeURIComponent(id)}/close-bottle`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async getDrugSettings(drugcode) {
+    return request(`/stock/drug-settings/${encodeURIComponent(drugcode)}`);
+  },
+
+  async saveDrugSettings(drugcode, payload) {
+    return request(`/stock/drug-settings/${encodeURIComponent(drugcode)}`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
   async getSubstockQrCodes(params = {}) {
     const query = new URLSearchParams(params).toString();
     return request(`/stock/substock/qrcodes${query ? `?${query}` : ''}`);

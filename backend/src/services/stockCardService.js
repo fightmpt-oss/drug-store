@@ -12,11 +12,74 @@
 //  5) รายการปรับปรุง (ตัดจำหน่าย/โอนย้าย/คืนยา) นับเป็นธุรกรรมในบัญชีคุมด้วย
 
 const { getPool, isLive, isDemo, memoryStore, getConfig, assertDataAvailable, getSchemaStatus } = require('../config/db');
-const { getAllJhcisDrugs, inferLocalUnit } = require('./matcherService');
+const { getAllJhcisDrugs, inferLocalUnit, detectFloorStockInfo } = require('./matcherService');
 const {
   getStockCounts, getStockCount, findReceipts, listAdjustments, itemDispenseUnits, getDrugSettings,
   listSubstockTransfers, getFiscalYearsData
 } = require('./localStore');
+
+function addDaysIso(isoDate, days) {
+  if (!isoDate || !/^\d{4}-\d{2}-\d{2}/.test(String(isoDate))) return null;
+  const d = new Date(`${String(isoDate).slice(0, 10)}T00:00:00Z`);
+  if (isNaN(d.getTime())) return null;
+  d.setUTCDate(d.getUTCDate() + (Number(days) || 0));
+  return d.toISOString().slice(0, 10);
+}
+
+function resolveFloorStockAndBud(drug, settings, substockTransfers = [], dispenseDayMap = {}, today = new Date().toISOString().slice(0, 10)) {
+  const floorStock = detectFloorStockInfo(drug, drug, settings);
+  if (!floorStock || !floorStock.isFloorStock) {
+    return { isFloorStock: false, floorStock: null, openedBottle: null };
+  }
+
+  const unclosed = (substockTransfers || [])
+    .filter(t => !t.bottleClosed && Number(t.amount) > 0)
+    .slice()
+    .sort((a, b) => {
+      const da = String(a.date || '');
+      const db = String(b.date || '');
+      if (da !== db) return db.localeCompare(da);
+      return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+    });
+
+  let openedBottle = null;
+  if (unclosed.length > 0) {
+    const t = unclosed[0];
+    const budDays = Number(floorStock.budDays) || 0;
+    const openedDate = t.date;
+    const rawBudDate = budDays > 0 ? addDaysIso(openedDate, budDays) : null;
+    const bottleExp = t.dateexpire && t.dateexpire !== 'ไม่ระบุ' ? String(t.dateexpire).slice(0, 10) : null;
+    const budExpireDate = (rawBudDate && bottleExp && bottleExp < rawBudDate) ? bottleExp : rawBudDate;
+    const daysUntilBud = budExpireDate ? getDaysDiff(budExpireDate, today) : null;
+    const daysSinceOpened = openedDate ? Math.max(0, getDaysDiff(today, openedDate)) : 0;
+
+    let dispensedSinceOpened = 0;
+    Object.keys(dispenseDayMap || {}).forEach(day => {
+      if (day >= openedDate) {
+        dispensedSinceOpened += Number(dispenseDayMap[day]) || 0;
+      }
+    });
+
+    openedBottle = {
+      transferId: t.id,
+      transferNo: t.transferNo,
+      openedDate,
+      lotno: t.lotno || 'N/A',
+      bottleExpireDate: bottleExp,
+      amount: Number(t.amount) || 1,
+      budDays,
+      budExpireDate,
+      daysUntilBud,
+      daysSinceOpened,
+      isBudExpired: daysUntilBud !== null && daysUntilBud <= 0,
+      isBudNearExpiry: daysUntilBud !== null && daysUntilBud > 0 && daysUntilBud <= 7,
+      dispensedSinceOpened,
+      openedBy: t.dispensedBy || ''
+    };
+  }
+
+  return { isFloorStock: true, floorStock, openedBottle };
+}
 
 // คืนค่าชุดผลตรวจนับยอดยกมาที่ตรงกับช่วงงวด (ถ้าดูปีย้อนหลังที่ปิดงวดแล้ว ให้ใช้ openingCounts ที่ archive ไว้ของปีนั้น)
 function getCountsForPeriod(startDate, endDate) {
@@ -508,15 +571,18 @@ async function getDrugStockSummary(filters = {}) {
     const adjOut = adjustments.filter(a => a.direction === 'out').reduce((s, a) => s + a.quantity, 0);
 
     // การเบิกยาจากคลังยาในออกวางเคาน์เตอร์ (Sub-stock Transfers via QR Scan)
-    const factor = Number(settings.conversionFactor) > 1 ? Number(settings.conversionFactor) : 1;
-    const mainStoreUnit = settings.mainStoreUnit || (factor > 1 ? 'กระปุก' : drug.drugunit);
-    const counterUnit = settings.counterUnit || drug.drugunit;
-
     const substockTransfers = allSubstockTransfers
       .filter(t => t.drugcode === code && t.date >= activityFrom && t.date <= endDate)
       .slice()
       .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : (a.createdAt || '').localeCompare(b.createdAt || '')));
-    // ยอดเบิกออกจากคลังยาใน (หน่วยคลังยาใน เช่น กระปุก 500g)
+    const floorInfo = resolveFloorStockAndBud(drug, settings, substockTransfers, dispenseDayMap, today);
+    const isFloorStock = floorInfo.isFloorStock;
+
+    const factor = (!isFloorStock && Number(settings.conversionFactor) > 1) ? Number(settings.conversionFactor) : 1;
+    const mainStoreUnit = settings.mainStoreUnit || (isFloorStock ? floorInfo.floorStock.mainStoreUnit : (factor > 1 ? 'กระปุก' : drug.drugunit));
+    const counterUnit = settings.counterUnit || drug.drugunit;
+
+    // ยอดเบิกออกจากคลังยาใน (หน่วยคลังยาใน เช่น กระปุก 500g หรือ ขวด 20 ml)
     const totalTransferredToCounter = substockTransfers.reduce((s, t) => s + t.amount, 0);
     const hasSubstockTransfers = totalTransferredToCounter > 0;
     const firstSubstockDate = substockTransfers.length > 0 ? substockTransfers[0].date : null;
@@ -534,24 +600,30 @@ async function getDrugStockSummary(filters = {}) {
       }
     });
 
-    // ยอดคงเหลือคลังยาใน (Main Store Balance) = ยกมา + รับเข้า + ปรับเพิ่ม - ปรับลด - เบิกออกวางเคาน์เตอร์
+    // ยอดคงเหลือคลังยาใน (Main Store Balance) = ยกมา + รับเข้า + ปรับเพิ่ม - ปรับลด - เบิกออก
     const mainStoreBalance = bfInfo.bf + totalReceived + adjIn - adjOut - totalTransferredToCounter;
 
     // ยอดนำมาวางที่เคาน์เตอร์ (แปลงเป็นหน่วยจ่ายผู้ป่วย เช่น 1 กระปุก = 50 ตลับ)
     const counterStockReceived = totalTransferredToCounter * factor;
 
-    // ยอดคงเหลือหน้าเคาน์เตอร์ = เริ่มติดตามเมื่อมีประวัติเบิกคลังใน (ก่อนเบิก = ยาเก่าหน้าเคาน์เตอร์ ไม่นำมาติดลบ)
-    const counterBalance = hasSubstockTransfers ? (counterStockReceived - dispensedFromCounter) : 0;
+    // สำหรับ Floor Stock (เช่น ยาพ่น Salbutamol 20ml / Lidocaine 20ml): ไม่หักลบยอดจ่ายรายคนจาก JHCIS เพราะใช้ร่วมหลายราย
+    const counterBalance = isFloorStock
+      ? 0
+      : (hasSubstockTransfers ? (counterStockReceived - dispensedFromCounter) : 0);
 
-    // ยอดคงเหลือรวมที่ติดตามจากคลังใน + เคาน์เตอร์ที่เบิกมาแล้ว (ในหน่วยจ่ายผู้ป่วย)
-    const currentBalance = (mainStoreBalance * factor) + counterBalance;
+    // ยอดคงเหลือรวมที่ติดตามจากคลังใน (+ เคาน์เตอร์สำหรับยาทั่วไป; สำหรับ Floor Stock คงเหลือคิดจากคลังในเป็นหลัก)
+    const currentBalance = isFloorStock
+      ? mainStoreBalance
+      : ((mainStoreBalance * factor) + counterBalance);
     const rawJhcisBalance = ((bfInfo.bf + totalReceived + adjIn - adjOut) * factor) - totalDispensed;
 
     // AMC ตามจำนวนวันจริงของช่วงเคลื่อนไหว
     const actualDays = Math.max(1, Math.round((new Date(endDate) - new Date(activityFrom)) / 86400000) + 1);
     const amc = Math.round((totalDispensed / actualDays) * 30.44);
 
-    const dailyUsage = totalDispensed > 0 ? totalDispensed / actualDays : 0;
+    // Floor Stock วัดอัตราเบิกจริงจากคลังใน (เช่น จำนวนขวด/วัน) แทนจำนวนครั้งพ่น/ฉีดรายคน
+    const effectiveUsageForRunway = isFloorStock ? totalTransferredToCounter : totalDispensed;
+    const dailyUsage = effectiveUsageForRunway > 0 ? effectiveUsageForRunway / actualDays : 0;
     const runwayDays = dailyUsage > 0 ? Math.round(currentBalance / dailyUsage) : (currentBalance > 0 ? 999 : 0);
 
     // ---------- Lot pool สำหรับ FEFO ----------
@@ -580,7 +652,7 @@ async function getDrugStockSummary(filters = {}) {
     const totalPcuOutByLot = factor > 1
       ? Object.fromEntries(Object.entries(outByLot).map(([k, v]) => [k, v * factor]))
       : outByLot;
-    const totalOut = dispensedFromCounter + (adjOut * factor);
+    const totalOut = isFloorStock ? (totalTransferredToCounter + adjOut) : (dispensedFromCounter + (adjOut * factor));
     const activeLots = fefoRemainingLots(totalPcuLotPool, totalOut, totalPcuOutByLot);
 
     // Lot คงเหลือเฉพาะใน "คลังยาใน (Main Store)" สำหรับสแกน QR เบิกยา
@@ -633,7 +705,7 @@ async function getDrugStockSummary(filters = {}) {
     const minStock = minSetting !== undefined && minSetting !== null && minSetting !== '' ? Number(minSetting) : (Number(drug.minstock) || null);
     const maxStock = maxSetting !== undefined && maxSetting !== null && maxSetting !== '' ? Number(maxSetting) : (Number(drug.maxstock) || null);
 
-    if (mainStoreBalance < 0 || (hasSubstockTransfers && counterBalance < 0)) {
+    if (mainStoreBalance < 0 || (!isFloorStock && hasSubstockTransfers && counterBalance < 0)) {
       statuses.push({
         code: 'NEGATIVE_STOCK',
         label: 'สต็อกติดลบ',
@@ -642,6 +714,24 @@ async function getDrugStockSummary(filters = {}) {
           : 'ยอดคงเหลือหน้าเคาน์เตอร์ติดลบ (จ่ายมากกว่ายอดเบิกออกจากคลังใน)',
         color: 'rose',
         priority: 0
+      });
+    }
+    if (floorInfo.openedBottle?.isBudExpired) {
+      const overdue = Math.abs(Number(floorInfo.openedBottle.daysUntilBud) || 0);
+      statuses.push({
+        code: 'BUD_EXPIRED',
+        label: 'ครบวันเปิดขวด',
+        detail: `ขวดเปิดใช้ (${floorInfo.openedBottle.openedDate}) ครบกำหนด ${floorInfo.openedBottle.budDays} วัน (เลยกำหนด ${overdue} วัน) — ห้ามใช้ต่อ กรุณาทิ้งและเบิกขวดใหม่`,
+        color: 'red',
+        priority: 1
+      });
+    } else if (floorInfo.openedBottle?.isBudNearExpiry) {
+      statuses.push({
+        code: 'BUD_NEAR_EXPIRY',
+        label: 'ใกล้ครบวันเปิด',
+        detail: `ขวดเปิดใช้ (${floorInfo.openedBottle.openedDate}) เหลืออีก ${floorInfo.openedBottle.daysUntilBud} วัน จะครบอายุหลังเปิด ${floorInfo.openedBottle.budDays} วัน (${floorInfo.openedBottle.budExpireDate})`,
+        color: 'amber',
+        priority: 2
       });
     }
     if (hasExpiredLot) {
@@ -658,7 +748,7 @@ async function getDrugStockSummary(filters = {}) {
 
     // ยาเหลือน้อย: ใช้ runway เสมอ (มีความหมายจริง) + เทียบ min เฉพาะเมื่อตั้งเกณฑ์ไว้
     const runwayForAlert = dailyUsage > 0 ? Math.round(currentBalance / dailyUsage) : (currentBalance > 0 ? 999 : 0);
-    if (runwayForAlert >= 0 && runwayForAlert < 30 && (currentBalance > 0 || totalDispensed > 0)) {
+    if (runwayForAlert >= 0 && runwayForAlert < 30 && (currentBalance > 0 || effectiveUsageForRunway > 0)) {
       statuses.push({ code: 'LOW_STOCK', label: 'เสี่ยงขาด (<30วัน)', detail: 'ยาเหลือน้อย (พอใช้ < 30 วัน)', color: 'red', priority: 2 });
     } else if (minStock !== null && currentBalance <= minStock && currentBalance >= 0) {
       statuses.push({ code: 'LOW_STOCK', label: 'ต่ำกว่า Min', detail: `ยาเหลือน้อย (≤ เกณฑ์ต่ำสุด ${minStock.toLocaleString()})`, color: 'red', priority: 2 });
@@ -667,7 +757,7 @@ async function getDrugStockSummary(filters = {}) {
     }
 
     const daysSinceLastDispense = lastDispenseDate ? getDaysDiff(today, lastDispenseDate) : 999;
-    if (currentBalance > 0 && (totalDispensed === 0 || daysSinceLastDispense > 90)) {
+    if (currentBalance > 0 && (totalDispensed === 0 || daysSinceLastDispense > 90) && !(isFloorStock && hasSubstockTransfers)) {
       statuses.push({ code: 'DEAD_STOCK', label: 'ค้างสต็อก (>90วัน)', detail: 'ค้างสต็อก (ไม่เคลื่อนไหวเกิน 90 วัน)', color: 'purple', priority: 4 });
     }
     if (statuses.length === 0) {
@@ -726,6 +816,9 @@ async function getDrugStockSummary(filters = {}) {
       counterBalance,
       counterUnit,
       conversionFactor: factor,
+      isFloorStock,
+      floorStock: floorInfo.floorStock,
+      openedBottle: floorInfo.openedBottle,
       hasSubstockTransfers,
       firstSubstockDate,
       dispensedBeforeTransfer,
@@ -772,8 +865,8 @@ async function getDrugStockSummary(filters = {}) {
     antibioticDrugs: drugMetrics.filter(d => d.isAntibiotic && flagMatcher(d)).length,
     dentalDrugs: drugMetrics.filter(d => d.isDental && flagMatcher(d)).length,
     lowStock: drugMetrics.filter(d => d.statuses.some(s => s.code === 'LOW_STOCK')).length,
-    nearExpiry: drugMetrics.filter(d => d.statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY')).length,
-    expired: drugMetrics.filter(d => d.statuses.some(s => s.code === 'EXPIRED')).length,
+    nearExpiry: drugMetrics.filter(d => d.statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY' || s.code === 'BUD_NEAR_EXPIRY')).length,
+    expired: drugMetrics.filter(d => d.statuses.some(s => s.code === 'EXPIRED' || s.code === 'BUD_EXPIRED')).length,
     deadStock: drugMetrics.filter(d => d.statuses.some(s => s.code === 'DEAD_STOCK')).length,
     negativeStock: drugMetrics.filter(d => d.statuses.some(s => s.code === 'NEGATIVE_STOCK')).length,
     normal: drugMetrics.filter(d => d.statuses.some(s => s.code === 'NORMAL')).length
@@ -830,8 +923,8 @@ async function getDrugStockSummary(filters = {}) {
   if (statusFilter && statusFilter !== 'all') {
     filtered = filtered.filter(d => {
       if (statusFilter === 'low_stock') return d.statuses.some(s => s.code === 'LOW_STOCK');
-      if (statusFilter === 'near_expiry') return d.statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY');
-      if (statusFilter === 'expired') return d.statuses.some(s => s.code === 'EXPIRED');
+      if (statusFilter === 'near_expiry') return d.statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY' || s.code === 'BUD_NEAR_EXPIRY');
+      if (statusFilter === 'expired') return d.statuses.some(s => s.code === 'EXPIRED' || s.code === 'BUD_EXPIRED');
       if (statusFilter === 'dead_stock') return d.statuses.some(s => s.code === 'DEAD_STOCK');
       if (statusFilter === 'negative') return d.statuses.some(s => s.code === 'NEGATIVE_STOCK');
       if (statusFilter === 'normal') return d.statuses.some(s => s.code === 'NORMAL');
@@ -1129,8 +1222,11 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
   };
 
   const settings = getDrugSettings(drugcode) || {};
-  const factor = Number(settings.conversionFactor) > 1 ? Number(settings.conversionFactor) : 1;
-  const mainStoreUnit = settings.mainStoreUnit || (factor > 1 ? 'กระปุก' : drug.drugunit);
+  const today = new Date().toISOString().slice(0, 10);
+  const floorInfo = resolveFloorStockAndBud(drug, settings, substockTransfers, dispenseDayMap, today);
+  const isFloorStock = floorInfo.isFloorStock;
+  const factor = (!isFloorStock && Number(settings.conversionFactor) > 1) ? Number(settings.conversionFactor) : 1;
+  const mainStoreUnit = settings.mainStoreUnit || (isFloorStock ? floorInfo.floorStock.mainStoreUnit : (factor > 1 ? 'กระปุก' : drug.drugunit));
   const counterUnit = settings.counterUnit || drug.drugunit;
 
   const totalPcuBaseTransactions = factor > 1
@@ -1228,10 +1324,12 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
   });
 
   const counterReceived = totalTransferredToCounter * factor;
-  const counterBalance = hasSubstockTransfers
-    ? (counterReceived - dispensedFromCounter)
-    : 0;
-  const trackedPcuBalance = (mainStoreResult.finalBalance * factor) + counterBalance;
+  const counterBalance = isFloorStock
+    ? 0
+    : (hasSubstockTransfers ? (counterReceived - dispensedFromCounter) : 0);
+  const trackedPcuBalance = isFloorStock
+    ? mainStoreResult.finalBalance
+    : ((mainStoreResult.finalBalance * factor) + counterBalance);
 
   const hybridSummary = {
     broughtForward: bfInfo.bf,
@@ -1246,14 +1344,19 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
     counterBalance,
     counterUnit,
     conversionFactor: factor,
+    isFloorStock,
+    floorStock: floorInfo.floorStock,
+    openedBottle: floorInfo.openedBottle,
     trackedPcuBalance,
-    totalPcuBalance: factor > 1
-      ? ((mainStoreResult.finalBalance * factor) + (counterReceived > 0 ? (counterReceived - totalDispensed) : -totalDispensed))
-      : totalPcuResult.finalBalance,
+    totalPcuBalance: isFloorStock
+      ? mainStoreResult.finalBalance
+      : (factor > 1
+        ? ((mainStoreResult.finalBalance * factor) + (counterReceived > 0 ? (counterReceived - totalDispensed) : -totalDispensed))
+        : totalPcuResult.finalBalance),
     hasSubstockTransfers
   };
 
-  const useMainStore = mode === 'main_store';
+  const useMainStore = mode === 'main_store' || isFloorStock;
   const activeTransactions = useMainStore ? mainStoreResult.ledger : totalPcuResult.ledger;
   const activeLotsSummary = useMainStore ? mainStoreLotsSummary : totalPcuLotsSummary;
   const activeBalance = useMainStore ? mainStoreResult.finalBalance : hybridSummary.totalPcuBalance;
@@ -1271,6 +1374,9 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
       conversionFactor: factor,
       mainStoreUnit,
       counterUnit,
+      isFloorStock,
+      floorStock: floorInfo.floorStock,
+      openedBottle: floorInfo.openedBottle,
       conversionNote: settings.note || (factor > 1 ? `1 ${mainStoreUnit} = ${factor} ${counterUnit}` : ''),
       hosdrugcode: savedMap?.hosdrugcode || receiptRowsInWindow[0]?.hosdrugcode || '',
       hospitalDrugName: savedMap?.hospitalDrugName || savedMap?.drugname || ''
@@ -1389,6 +1495,9 @@ async function getDrugSubstockInfo(codeOrQr, startDate, endDate) {
     activityFrom,
     dateRange: card.dateRange,
     hybridSummary: card.hybridSummary,
+    isFloorStock: Boolean(card.drug?.isFloorStock),
+    floorStock: card.drug?.floorStock || null,
+    openedBottle: card.drug?.openedBottle || null,
     mainStoreLots: card.mainStoreLotsSummary,
     recentTransfers
   };
@@ -1924,42 +2033,50 @@ async function getStockAlertsSummary() {
     const statuses = Array.isArray(d.statuses) ? d.statuses : [];
     const activeLots = Array.isArray(d.activeLots) ? d.activeLots : [];
 
-    if (statuses.some(s => s.code === 'EXPIRED')) {
+    const hasBudExpired = statuses.some(s => s.code === 'BUD_EXPIRED') && d.openedBottle;
+    const hasLotExpired = statuses.some(s => s.code === 'EXPIRED');
+    if (hasLotExpired || hasBudExpired) {
       const expiredLots = activeLots
         .filter(l => l.isExpired)
         .sort((a, b) => (a.daysUntilExp ?? 9999) - (b.daysUntilExp ?? 9999));
+      const useBud = hasBudExpired && (!hasLotExpired || (d.openedBottle.daysUntilBud ?? 9999) <= (expiredLots[0]?.daysUntilExp ?? 9999));
       expiredList.push({
         drugcode: d.drugcode,
-        drugname: d.drugname,
+        drugname: useBud ? `${d.drugname} (เปิดขวดครบ ${d.openedBottle.budDays} วัน)` : d.drugname,
         drugnamethai: d.drugnamethai || '',
-        drugunit: d.drugunit || '',
+        drugunit: d.mainStoreUnit || d.drugunit || '',
         mainStoreBalance: Number(d.mainStoreBalance) || 0,
         currentBalance: Number(d.currentBalance) || 0,
         expiredLotCount: expiredLots.length,
         expiredQty: expiredLots.reduce((s, l) => s + (Number(l.remaining) || 0), 0),
-        nearestExpDate: expiredLots[0]?.dateexpire || d.nearestExpDate || null,
-        nearestExpDays: expiredLots[0]?.daysUntilExp ?? d.nearestExpDays ?? 0,
-        lotno: expiredLots[0]?.lotno || ''
+        nearestExpDate: useBud ? d.openedBottle.budExpireDate : (expiredLots[0]?.dateexpire || d.nearestExpDate || null),
+        nearestExpDays: useBud ? d.openedBottle.daysUntilBud : (expiredLots[0]?.daysUntilExp ?? d.nearestExpDays ?? 0),
+        lotno: useBud ? d.openedBottle.lotno : (expiredLots[0]?.lotno || ''),
+        isBudAlert: useBud
       });
     }
 
-    if (statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY')) {
+    const hasBudNear = statuses.some(s => s.code === 'BUD_NEAR_EXPIRY') && d.openedBottle;
+    const hasLotNear = statuses.some(s => s.code === 'CRITICAL_EXPIRY' || s.code === 'NEAR_EXPIRY');
+    if (hasLotNear || hasBudNear) {
       const nearLots = activeLots
         .filter(l => l.isCriticalNearExpiry || l.isWarningNearExpiry)
         .sort((a, b) => (a.daysUntilExp ?? 9999) - (b.daysUntilExp ?? 9999));
-      const isCritical = statuses.some(s => s.code === 'CRITICAL_EXPIRY');
+      const useBud = hasBudNear && (!hasLotNear || (d.openedBottle.daysUntilBud ?? 9999) <= (nearLots[0]?.daysUntilExp ?? 9999));
+      const isCritical = useBud || statuses.some(s => s.code === 'CRITICAL_EXPIRY');
       nearExpiryList.push({
         drugcode: d.drugcode,
-        drugname: d.drugname,
+        drugname: useBud ? `${d.drugname} (ขวดเปิดใกล้ครบ ${d.openedBottle.budDays} วัน)` : d.drugname,
         drugnamethai: d.drugnamethai || '',
-        drugunit: d.drugunit || '',
+        drugunit: d.mainStoreUnit || d.drugunit || '',
         mainStoreBalance: Number(d.mainStoreBalance) || 0,
         currentBalance: Number(d.currentBalance) || 0,
         isCritical,
-        nearestExpDate: nearLots[0]?.dateexpire || d.nearestExpDate || null,
-        nearestExpDays: nearLots[0]?.daysUntilExp ?? d.nearestExpDays ?? 9999,
-        lotno: nearLots[0]?.lotno || '',
-        lotRemaining: Number(nearLots[0]?.remaining || 0)
+        nearestExpDate: useBud ? d.openedBottle.budExpireDate : (nearLots[0]?.dateexpire || d.nearestExpDate || null),
+        nearestExpDays: useBud ? d.openedBottle.daysUntilBud : (nearLots[0]?.daysUntilExp ?? d.nearestExpDays ?? 9999),
+        lotno: useBud ? d.openedBottle.lotno : (nearLots[0]?.lotno || ''),
+        lotRemaining: useBud ? (d.openedBottle.amount || 1) : Number(nearLots[0]?.remaining || 0),
+        isBudAlert: useBud
       });
     }
 

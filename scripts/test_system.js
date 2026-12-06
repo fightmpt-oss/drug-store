@@ -850,6 +850,53 @@ async function run() {
     `count=${qrCatItems.length}, cat01=${qrCatRes.data?.categoryCounts?.['01']}, catOther=${qrCatRes.data?.categoryCounts?.other}`
   );
 
+  // ---------- 16e. FLOOR STOCK & 30-DAY BUD (ยาขวดใช้ร่วมพ่นยา/ตู้เย็น & ปิดขวดเดิม) ----------
+  const floorCfgRes = await api('POST', '/api/stock/drug-settings/0005', {
+    isFloorStock: true,
+    usageType: 'nebulizer',
+    department: 'ตู้เย็น / ห้องพ่นยา',
+    mainStoreUnit: 'ขวด',
+    budDays: 30
+  }, TOKEN);
+
+  const floorTransferRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0005',
+    amount: 1,
+    date: '2026-11-20',
+    lotno: 'LOT-MAN-01'
+  }, STAFF_TOKEN);
+
+  const floorDrugRes = await api('GET', '/api/stock/substock/drug/0005', null, TOKEN);
+  const floorData = floorDrugRes.data?.data;
+  const openedTransferId = floorData?.openedBottle?.transferId;
+  const preCloseMainBal = Number(floorData?.hybridSummary?.mainStoreBalance || 0);
+
+  let closeBottleRes = { status: 0, data: null };
+  let afterCloseDrugRes = { status: 0, data: null };
+  if (openedTransferId) {
+    closeBottleRes = await api('POST', `/api/stock/substock/transfer/${openedTransferId}/close-bottle`, {
+      reason: 'discarded'
+    }, TOKEN);
+    afterCloseDrugRes = await api('GET', '/api/stock/substock/drug/0005', null, TOKEN);
+  }
+
+  log('FLOOR STOCK & 30-DAY BUD: ตั้งค่ายาขวดใช้ร่วม + เบิกขวดนับ BUD 30 วัน + ยอดเคาน์เตอร์ไม่ติดลบ + ปิดขวดไม่คืนคลังใน',
+    floorCfgRes.status === 200 &&
+    floorCfgRes.data?.success === true &&
+    floorTransferRes.status === 200 &&
+    floorTransferRes.data?.success === true &&
+    floorData?.isFloorStock === true &&
+    floorData?.hybridSummary?.counterBalance === 0 &&
+    floorData?.openedBottle?.budDays === 30 &&
+    floorData?.openedBottle?.budExpireDate === '2026-12-20' &&
+    Boolean(openedTransferId) &&
+    closeBottleRes.status === 200 &&
+    closeBottleRes.data?.success === true &&
+    afterCloseDrugRes.data?.data?.openedBottle === null &&
+    Number(afterCloseDrugRes.data?.data?.hybridSummary?.mainStoreBalance || 0) === preCloseMainBal,
+    `isFloor=${floorData?.isFloorStock}, counterBal=${floorData?.hybridSummary?.counterBalance}, budExpire=${floorData?.openedBottle?.budExpireDate}, closedBalMatch=${Number(afterCloseDrugRes.data?.data?.hybridSummary?.mainStoreBalance || 0) === preCloseMainBal}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

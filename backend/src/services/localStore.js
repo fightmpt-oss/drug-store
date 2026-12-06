@@ -488,6 +488,53 @@ async function deleteSubstockTransfer(id, actor) {
   return ok;
 }
 
+/**
+ * ปิด/ทิ้งขวดยาที่เปิดใช้ร่วมหลายราย (Floor Stock / Multi-Dose Bottle BUD) เช่น Salbutamol 20 ml หลังครบ 30 วัน หรือใช้หมดขวด
+ * (ไม่คืนยอดกลับเข้าคลังใน เพราะขวดนั้นถูกเปิดใช้งานไปแล้ว)
+ */
+async function closeSubstockBottle(id, { reason, closedDate } = {}, actor) {
+  const today = new Date().toISOString().slice(0, 10);
+  const cleanClosedDate = closedDate && /^\d{4}-\d{2}-\d{2}$/.test(String(closedDate).trim())
+    ? String(closedDate).trim()
+    : today;
+
+  let updatedEntry = null;
+  await substockTransfersStore.update(all => {
+    const idx = all.findIndex(t => t.id === id || t.transferNo === id);
+    if (idx < 0) return false;
+    const prev = all[idx];
+    const next = {
+      ...prev,
+      bottleClosed: true,
+      bottleClosedAt: cleanClosedDate,
+      bottleClosedBy: actor || 'เจ้าหน้าที่ห้องยา',
+      bottleCloseReason: reason || 'ปิด/ทิ้งขวดหลังเปิดใช้งาน'
+    };
+    all[idx] = next;
+    updatedEntry = next;
+    appendAudit('substock_audit', {
+      ts: new Date().toISOString(),
+      action: 'SUBSTOCK_BOTTLE_CLOSE',
+      transferNo: prev.transferNo,
+      drugcode: prev.drugcode,
+      lotno: prev.lotno,
+      closedDate: cleanClosedDate,
+      reason: next.bottleCloseReason,
+      by: next.bottleClosedBy
+    });
+    return true;
+  });
+
+  if (updatedEntry) {
+    try {
+      const backupService = require('./backupService');
+      backupService.backupSubstockTransfers(`ปิด/ทิ้งขวดยาเปิดใช้: ${updatedEntry.drugcode} (${updatedEntry.transferNo})`, actor || 'system');
+    } catch (e) {}
+  }
+
+  return updatedEntry;
+}
+
 // ---------- ปีงบประมาณและการยกยอด (Fiscal Years & Carry-Forward) ----------
 function getFiscalYearsData() {
   const data = fiscalYearsStore.get();
@@ -596,7 +643,7 @@ module.exports = {
   saveAdjustment, listAdjustments, ADJUST_CATEGORIES,
   saveStockCount, saveStockCountsBatch, getStockCounts, getStockCount, getCountAudit, deleteStockCount, resetStockCounts,
   getDrugSettings, setDrugSettings,
-  saveSubstockTransfer, listSubstockTransfers, deleteSubstockTransfer,
+  saveSubstockTransfer, listSubstockTransfers, deleteSubstockTransfer, closeSubstockBottle,
   getFiscalYearsData, saveFiscalYearRecord, setActiveFiscalYear, replaceStockCountsForFiscalYear,
   reloadAllStores
 };

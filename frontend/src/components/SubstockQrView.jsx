@@ -60,6 +60,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
   const [loadingDrug, setLoadingDrug] = useState(false);
   const [error, setError] = useState(null);
   const [successMsg, setSuccessMsg] = useState(null);
+  const [closingBottle, setClosingBottle] = useState(false);
 
   // Withdrawal form state (จำวันที่เบิกไว้ใน sessionStorage เพื่อรองรับการสแกน QR คีย์ย้อนหลังหลายตัวต่อเนื่อง)
   const [selectedLot, setSelectedLot] = useState('');
@@ -490,6 +491,28 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     }
   };
 
+  const handleCloseOpenedBottle = async (transferId) => {
+    if (!transferId) return;
+    if (!confirm('ยืนยันว่าปิดหรือทิ้งขวดที่เปิดใช้อยู่นี้แล้ว? (ระบบจะหยุดนับวันหมดอายุหลังเปิดขวดของขวดนี้ โดยไม่คืนยอดกลับเข้าคลังยาใน)')) {
+      return;
+    }
+    setClosingBottle(true);
+    try {
+      const res = await api.closeSubstockBottle(transferId, { reason: 'discarded' });
+      if (res.success) {
+        setSuccessMsg('บันทึกปิด/ทิ้งขวดที่เปิดใช้อยู่เรียบร้อยแล้ว');
+        loadTransferHistory();
+        if (drugInfo?.drug?.drugcode) {
+          handleLookupDrug(drugInfo.drug.drugcode);
+        }
+      }
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setClosingBottle(false);
+    }
+  };
+
   const filteredSearchDrugs = useMemo(() => {
     const q = scanInput.trim().toLowerCase();
     if (!q) return allDrugs.slice(0, 25);
@@ -912,8 +935,11 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
           ) : drugInfo && drugInfo.drug ? (() => {
             const factor = Number(drugInfo.drug?.conversionFactor || drugInfo.hybridSummary?.conversionFactor) || 1;
             const isRepackaged = factor > 1;
-            const isFloorStock = Boolean(drugInfo.drug?.isFloorStock || drugInfo.drug?.drugcode === '317' || (drugInfo.drug?.drugname || '').toLowerCase().includes('lido'));
-            const mainUnit = drugInfo.drug?.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : (isFloorStock ? 'ไวอัล' : drugInfo.drug?.drugunit || 'หน่วย'));
+            const isFloorStock = Boolean(drugInfo.isFloorStock || drugInfo.drug?.isFloorStock || drugInfo.hybridSummary?.isFloorStock);
+            const floorStock = drugInfo.floorStock || drugInfo.drug?.floorStock || drugInfo.hybridSummary?.floorStock || null;
+            const openedBottle = drugInfo.openedBottle || drugInfo.drug?.openedBottle || drugInfo.hybridSummary?.openedBottle || null;
+            const isNebulizer = floorStock?.usageType === 'nebulizer';
+            const mainUnit = drugInfo.drug?.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : (isFloorStock ? (floorStock?.mainStoreUnit || 'ขวด') : drugInfo.drug?.drugunit || 'หน่วย'));
             const counterUnit = drugInfo.drug?.counterUnit || drugInfo.hybridSummary?.counterUnit || drugInfo.drug?.drugunit || 'หน่วย';
             const presetValues = (isRepackaged || isFloorStock) ? [1, 2, 3, 5] : [50, 100, 250, 500, 1000];
 
@@ -944,7 +970,8 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                         )}
                         {isFloorStock && (
                           <span className="px-2.5 py-0.5 rounded-lg bg-sky-100 text-sky-900 border border-sky-300 font-bold text-xs">
-                            💉 ยาใช้ในห้องทำแผล (Floor Stock)
+                            {isNebulizer ? '🌬️' : '💉'} {floorStock?.department || 'ยาใช้ในห้องหัตถการ'} (Floor Stock)
+                            {Number(floorStock?.budDays) > 0 ? ` • BUD ${floorStock.budDays} วัน` : ''}
                           </span>
                         )}
                       </div>
@@ -1010,18 +1037,34 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     {/* Box 2: Counter Stock */}
                     <div className="p-3.5 rounded-xl bg-blue-50/90 border border-blue-300">
                       <div className="text-xs font-bold text-blue-800 flex items-center justify-between">
-                        <span>💊 2. หน้าเคาน์เตอร์จ่ายยา</span>
-                        <span className="text-[10px] bg-blue-200/80 text-blue-900 px-1.5 py-0.5 rounded">ตัดจ่าย JHCIS</span>
+                        <span>{isFloorStock ? `${isNebulizer ? '🌬️' : '💉'} 2. ใช้ใน JHCIS (ครั้ง/เคส)` : '💊 2. หน้าเคาน์เตอร์จ่ายยา'}</span>
+                        <span className="text-[10px] bg-blue-200/80 text-blue-900 px-1.5 py-0.5 rounded">
+                          {isFloorStock ? 'ไม่หักลบยอดขวด' : 'ตัดจ่าย JHCIS'}
+                        </span>
                       </div>
-                      <div className={`text-2xl sm:text-3xl font-black mt-1 font-mono ${
-                        (drugInfo.hybridSummary?.counterBalance ?? 0) < 0 ? 'text-rose-600' : 'text-blue-900'
-                      }`}>
-                        {(drugInfo.hybridSummary?.counterBalance ?? 0).toLocaleString()}
-                        <span className="text-xs font-semibold text-blue-700 ml-1">{counterUnit}</span>
-                      </div>
-                      <div className="text-[11px] text-blue-700 mt-1">
-                        เบิกมาเคาน์เตอร์ {(drugInfo.hybridSummary?.totalTransferredToCounter ?? 0).toLocaleString()} {mainUnit}{isRepackaged ? ` (= ${(drugInfo.hybridSummary?.totalTransferredToCounter * factor).toLocaleString()} ${counterUnit})` : ''} − จ่าย JHCIS {(drugInfo.hybridSummary?.totalDispensed ?? 0).toLocaleString()} {counterUnit}
-                      </div>
+                      {isFloorStock ? (
+                        <>
+                          <div className="text-2xl sm:text-3xl font-black mt-1 font-mono text-sky-900">
+                            {(drugInfo.hybridSummary?.totalDispensed ?? 0).toLocaleString()}
+                            <span className="text-xs font-semibold text-sky-700 ml-1">ครั้ง</span>
+                          </div>
+                          <div className="text-[11px] text-sky-700 mt-1">
+                            เบิกขวดใช้ร่วมแล้ว {(drugInfo.hybridSummary?.totalTransferredToCounter ?? 0).toLocaleString()} {mainUnit} • ยอด JHCIS ไม่นำไปหักลบขวด
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className={`text-2xl sm:text-3xl font-black mt-1 font-mono ${
+                            (drugInfo.hybridSummary?.counterBalance ?? 0) < 0 ? 'text-rose-600' : 'text-blue-900'
+                          }`}>
+                            {(drugInfo.hybridSummary?.counterBalance ?? 0).toLocaleString()}
+                            <span className="text-xs font-semibold text-blue-700 ml-1">{counterUnit}</span>
+                          </div>
+                          <div className="text-[11px] text-blue-700 mt-1">
+                            เบิกมาเคาน์เตอร์ {(drugInfo.hybridSummary?.totalTransferredToCounter ?? 0).toLocaleString()} {mainUnit}{isRepackaged ? ` (= ${(drugInfo.hybridSummary?.totalTransferredToCounter * factor).toLocaleString()} ${counterUnit})` : ''} − จ่าย JHCIS {(drugInfo.hybridSummary?.totalDispensed ?? 0).toLocaleString()} {counterUnit}
+                          </div>
+                        </>
+                      )}
                     </div>
 
                     {/* Box 3: Total PCU */}
@@ -1053,17 +1096,73 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                   )}
 
                   {isFloorStock && (
-                    <div className="p-3 bg-sky-50 border border-sky-300 rounded-xl text-xs text-sky-950 flex items-start space-x-2.5">
-                      <span className="text-xl">💉</span>
-                      <div className="space-y-0.5">
-                        <div className="font-black text-sky-900">
-                          ยาหัตถการใช้ในห้องทำแผล / อุบัติเหตุฉุกเฉิน (Floor Stock):
+                    <div className="p-3 bg-sky-50 border border-sky-300 rounded-xl text-xs text-sky-950 space-y-2.5">
+                      <div className="flex items-start space-x-2.5">
+                        <span className="text-xl">{isNebulizer ? '🌬️' : '💉'}</span>
+                        <div className="space-y-0.5 flex-1">
+                          <div className="font-black text-sky-900 flex flex-wrap items-center gap-2">
+                            <span>
+                              {isNebulizer ? 'ยาแบ่งผสม/พ่นยาใช้ร่วมหลายราย' : 'ยาหัตถการใช้ในห้องทำแผล / อุบัติเหตุฉุกเฉิน'} ({floorStock?.department || 'Floor Stock'}):
+                            </span>
+                            {Number(floorStock?.budDays) > 0 && (
+                              <span className="px-2 py-0.5 rounded bg-sky-200/70 text-sky-950 text-[11px]">
+                                อายุหลังเปิดขวด (BUD): {floorStock.budDays} วัน
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-sky-850 leading-relaxed text-[11px]">
+                            {floorStock?.procedureNotice || (isNebulizer
+                              ? `เบิกออกจากคลังยาในเป็น ${mainUnit} เพื่อเก็บในตู้เย็น/ห้องพ่นยาสำหรับผสมพ่นยาผู้ป่วยแต่ละราย การบันทึกจ่ายใน JHCIS เป็นการบันทึกการใช้ยา ไม่ได้จ่ายทั้งขวด`
+                              : `เบิกออกจากคลังยาในเป็น ${mainUnit} เพื่อใช้ทำหัตถการใน รพ.สต. ไม่ได้จ่ายให้ผู้ป่วยกลับบ้าน`)}{' '}
+                            ระบบจะตัดสต็อกคลังในตามจำนวน{mainUnit}ที่เบิกจริง เพื่อไม่ให้ยอดคลาดเคลื่อนจากการบันทึกจ่ายรายเคสใน JHCIS
+                          </p>
                         </div>
-                        <p className="text-sky-850 leading-relaxed text-[11px]">
-                          เบิกออกจากคลังยาในเป็น <strong>{mainUnit} (20 ml)</strong> เพื่อนำมาใช้ในห้องทำแผล (เย็บแผล, ถอดเล็บ, ผ่าฝี) ดูดฉีด 3-5 ml ต่อเคส ไม่ได้จ่ายให้ผู้ป่วยกลับบ้าน 
-                          ระบบจะตัดสต็อกคลังในตามจำนวน{mainUnit}ที่เบิกไปห้องทำแผลจริง เพื่อไม่ให้ยอดคลาดเคลื่อนจากการบันทึกจ่ายรายเคสใน JHCIS
-                        </p>
                       </div>
+
+                      {openedBottle && (
+                        <div className={`rounded-lg border p-2.5 flex flex-wrap items-center justify-between gap-2 ${
+                          openedBottle.isBudExpired
+                            ? 'bg-rose-50 border-rose-300 text-rose-950'
+                            : openedBottle.isBudNearExpiry
+                              ? 'bg-amber-50 border-amber-300 text-amber-950'
+                              : 'bg-white border-sky-200 text-slate-800'
+                        }`}>
+                          <div className="space-y-0.5 text-[11px]">
+                            <div className="font-bold flex flex-wrap items-center gap-1.5">
+                              <span>{openedBottle.isBudExpired ? '⛔' : openedBottle.isBudNearExpiry ? '⏳' : '🧴'}</span>
+                              <span>ขวดที่เปิดใช้อยู่: เปิดเมื่อ {formatThaiDateBe(openedBottle.openedDate)} (Lot: {openedBottle.lotno})</span>
+                              {openedBottle.budExpireDate && (
+                                <span className={`px-1.5 py-0.5 rounded font-bold ${
+                                  openedBottle.isBudExpired
+                                    ? 'bg-rose-600 text-white'
+                                    : openedBottle.isBudNearExpiry
+                                      ? 'bg-amber-500 text-white'
+                                      : 'bg-emerald-100 text-emerald-800'
+                                }`}>
+                                  {openedBottle.isBudExpired
+                                    ? `ครบกำหนด ${openedBottle.budDays} วันแล้ว (เลย ${Math.abs(openedBottle.daysUntilBud)} วัน — ห้ามใช้ต่อ)`
+                                    : `ใช้ได้ถึง ${formatThaiDateBe(openedBottle.budExpireDate)} (เหลือ ${openedBottle.daysUntilBud} วัน)`}
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-slate-600">
+                              เปิดใช้มาแล้ว {openedBottle.daysSinceOpened} วัน • บันทึกจ่ายใน JHCIS หลังเปิดขวดนี้แล้ว {Number(openedBottle.dispensedSinceOpened || 0).toLocaleString()} ครั้ง
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleCloseOpenedBottle(openedBottle.transferId)}
+                            disabled={closingBottle}
+                            className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border transition-colors shrink-0 disabled:opacity-50 ${
+                              openedBottle.isBudExpired
+                                ? 'bg-rose-600 hover:bg-rose-700 text-white border-rose-700'
+                                : 'bg-white hover:bg-slate-100 text-slate-700 border-slate-300'
+                            }`}
+                          >
+                            {closingBottle ? 'กำลังบันทึก...' : 'ปิด / ทิ้งขวดเดิมแล้ว'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
 

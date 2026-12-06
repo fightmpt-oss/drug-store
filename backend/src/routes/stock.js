@@ -22,7 +22,7 @@ const {
   saveAdjustment, listAdjustments, ADJUST_CATEGORIES,
   getCountAudit,
   getDrugSettings, setDrugSettings,
-  saveSubstockTransfer, listSubstockTransfers, deleteSubstockTransfer
+  saveSubstockTransfer, listSubstockTransfers, deleteSubstockTransfer, closeSubstockBottle
 } = require('../services/localStore');
 const {
   saveSingleCount, saveBatchCounts, deleteInitialCount, resetAllInitialCounts,
@@ -360,7 +360,12 @@ router.get('/drug-settings/:drugcode', (req, res) => {
 router.post('/drug-settings/:drugcode', async (req, res) => {
   try {
     const allowed = {};
-    ['minstock', 'maxstock', 'location', 'conversionFactor', 'mainStoreUnit', 'counterUnit', 'isRepackaged', 'note'].forEach(k => {
+    [
+      'minstock', 'maxstock', 'location',
+      'conversionFactor', 'mainStoreUnit', 'counterUnit', 'isRepackaged',
+      'isFloorStock', 'usageType', 'department', 'budDays', 'procedureNotice',
+      'note'
+    ].forEach(k => {
       if (req.body[k] !== undefined) allowed[k] = req.body[k];
     });
     const saved = await setDrugSettings(req.params.drugcode, allowed, req.user.displayName);
@@ -538,6 +543,24 @@ router.delete('/substock/transfer/:id', async (req, res) => {
       return res.status(404).json({ success: false, message: 'ไม่พบรายการเบิกที่ต้องการยกเลิก' });
     }
     res.json({ success: true, message: 'ยกเลิกรายการเบิกสำเร็จ (คืนยอดกลับเข้าคลังยาในเรียบร้อย)' });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// 4b. ปิด/ทิ้งขวดยาที่เปิดใช้ร่วมหลายราย (Floor Stock / Multi-Dose BUD เช่น Salbutamol 20ml หลังครบ 30 วัน)
+router.post('/substock/transfer/:id/close-bottle', async (req, res) => {
+  try {
+    const actor = req.user?.displayName || req.user?.username || 'เจ้าหน้าที่ห้องยา';
+    const updated = await closeSubstockBottle(req.params.id, req.body || {}, actor);
+    if (!updated) {
+      return res.status(404).json({ success: false, message: 'ไม่พบรายการเบิกขวดยาที่ระบุ' });
+    }
+    res.json({
+      success: true,
+      data: updated,
+      message: 'บันทึกปิด/ทิ้งขวดที่เปิดใช้เรียบร้อยแล้ว'
+    });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
   }

@@ -674,6 +674,8 @@ export default function DashboardView({
 
   const STATUS_SHORT_MAP = {
     NEGATIVE_STOCK: 'สต็อกติดลบ',
+    BUD_EXPIRED: 'ครบวันเปิดขวด',
+    BUD_NEAR_EXPIRY: 'ใกล้ครบวันเปิด',
     EXPIRED: 'ยาหมดอายุ',
     CRITICAL_EXPIRY: 'หมดอายุ <3ด.',
     NEAR_EXPIRY: 'หมดอายุ <6ด.',
@@ -1861,7 +1863,9 @@ export default function DashboardView({
                         }`}
                         style={{ width: '145px', minWidth: '140px' }}
                         title={
-                          item.conversionFactor > 1
+                          item.isFloorStock
+                            ? `📦 คลังยาใน: ${(item.mainStoreBalance || 0).toLocaleString()} ${item.mainStoreUnit || 'ขวด'}\n💧 ยาขวดใช้ร่วมหลายราย (${item.floorStock?.department || 'Floor Stock'}) — ไม่หักลบยอดจ่ายรายคนจาก JHCIS (${(item.totalDispensed || 0).toLocaleString()} ครั้ง)${item.openedBottle ? `\n🕒 ขวดเปิดล่าสุด: ${item.openedBottle.openedDate} (${item.openedBottle.budExpireDate ? `ครบอายุ ${item.openedBottle.budExpireDate}` : ''})` : ''}`
+                            : item.conversionFactor > 1
                             ? `📦 คลังยาใน: ${(item.mainStoreBalance || 0).toLocaleString()} ${item.mainStoreUnit || 'กระปุก'} (= ${((item.mainStoreBalance || 0) * item.conversionFactor).toLocaleString()} ${item.counterUnit || 'ตลับ'})\n${item.hasSubstockTransfers ? `🏥 หน้าเคาน์เตอร์ (ตั้งแต่ ${item.firstSubstockDate}): ${(item.counterBalance || 0).toLocaleString()} ${item.counterUnit || 'ตลับ'}` : `🏥 หน้าเคาน์เตอร์: ยังไม่เบิกคลังใน (จ่ายยาเก่าไป ${(item.dispensedBeforeTransfer || 0).toLocaleString()} ${item.counterUnit || 'ตลับ'})`}`
                             : item.hasSubstockTransfers
                             ? `📦 คลังยาใน: ${(item.mainStoreBalance || 0).toLocaleString()} ${item.drugunit}\n🏥 หน้าเคาน์เตอร์ (ตั้งแต่ ${item.firstSubstockDate}): ${(item.counterBalance || 0).toLocaleString()} ${item.drugunit}\n🏥 รวมติดตามทั้งหมด: ${item.currentBalance.toLocaleString()} ${item.drugunit}`
@@ -1875,10 +1879,34 @@ export default function DashboardView({
                             {(item.mainStoreBalance || 0).toLocaleString()}
                           </span>
                           <span className={`font-['Noto_Sans_Thai',sans-serif] font-medium text-slate-600 ml-0.5 ${currentDensity.counterSubText}`}>
-                            {item.conversionFactor > 1 ? (item.mainStoreUnit || 'กระปุก') : item.drugunit}
+                            {item.isFloorStock
+                              ? (item.mainStoreUnit || 'ขวด')
+                              : (item.conversionFactor > 1 ? (item.mainStoreUnit || 'กระปุก') : item.drugunit)}
                           </span>
                         </div>
-                        {item.hasSubstockTransfers ? (
+                        {item.isFloorStock ? (
+                          <div className={`${currentDensity.counterSubText} font-['Noto_Sans_Thai',sans-serif] leading-snug mt-0.5`}>
+                            {item.openedBottle ? (
+                              <span className={`font-bold ${
+                                item.openedBottle.isBudExpired
+                                  ? 'text-red-700'
+                                  : item.openedBottle.isBudNearExpiry
+                                  ? 'text-amber-700'
+                                  : 'text-sky-700'
+                              }`}>
+                                {item.openedBottle.isBudExpired
+                                  ? `ครบ ${item.openedBottle.budDays} วันแล้ว!`
+                                  : item.openedBottle.daysUntilBud !== null
+                                  ? `เปิดใช้ • เหลือ ${item.openedBottle.daysUntilBud} วัน`
+                                  : `เปิดใช้ (${item.openedBottle.openedDate})`}
+                              </span>
+                            ) : (
+                              <span className="font-medium text-sky-700">
+                                {item.totalDispensed > 0 ? `พ่น/ใช้ JHCIS ${item.totalDispensed} ครั้ง` : (item.floorStock?.department || 'Floor Stock')}
+                              </span>
+                            )}
+                          </div>
+                        ) : item.hasSubstockTransfers ? (
                           <div className={`${currentDensity.counterSubText} font-['Noto_Sans_Thai',sans-serif] leading-snug mt-0.5`}>
                             <span className={`font-semibold ${(item.counterBalance || 0) < 0 ? 'text-rose-600' : 'text-blue-700'}`} title="คงเหลือที่จุดจ่ายยาหน้าเคาน์เตอร์">
                               เคาน์เตอร์: <span className="tabular-nums font-bold">{(item.counterBalance || 0).toLocaleString()}</span> {item.conversionFactor > 1 ? (item.counterUnit || 'ตลับ') : item.drugunit}
