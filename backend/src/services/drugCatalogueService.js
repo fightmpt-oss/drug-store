@@ -3,7 +3,37 @@ const path = require('path');
 const xlsx = require('xlsx');
 const { getPool, isLive, getPcuCode, memoryStore } = require('../config/db');
 
-const CATALOGUE_DIR = path.resolve(__dirname, '../../../drugcatalogue');
+const CATALOGUE_DIR = process.env.JHCIS_CATALOGUE_DIR
+  ? path.resolve(process.env.JHCIS_CATALOGUE_DIR)
+  : path.resolve(__dirname, '../../../drugcatalogue');
+const CATALOGUE_META_FILE = path.join(CATALOGUE_DIR, '_catalogue_meta.json');
+
+function normalizeCatalogueType(val) {
+  if (val === 'hospital_herbs' || val === 'saraphi_herbs' || val === 'hospital_shared') {
+    return 'saraphi_herbs';
+  }
+  if (val === 'pcu_approved') {
+    return 'pcu_approved';
+  }
+  return null;
+}
+
+function readCatalogueMeta() {
+  if (!fs.existsSync(CATALOGUE_META_FILE)) return {};
+  try {
+    const parsed = JSON.parse(fs.readFileSync(CATALOGUE_META_FILE, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeCatalogueMeta(meta) {
+  if (!fs.existsSync(CATALOGUE_DIR)) {
+    fs.mkdirSync(CATALOGUE_DIR, { recursive: true });
+  }
+  fs.writeFileSync(CATALOGUE_META_FILE, JSON.stringify(meta, null, 2), 'utf8');
+}
 
 // Helper to clean strings
 function cleanStr(val) {
@@ -44,7 +74,7 @@ async function saveAndProcessUploadedCatalogue(file, category = 'auto') {
     fs.mkdirSync(CATALOGUE_DIR, { recursive: true });
   }
 
-  const originalName = file.originalname || `upload_${Date.now()}.xls`;
+  const originalName = path.basename(file.originalname || `upload_${Date.now()}.xls`);
   const ext = path.extname(originalName).toLowerCase();
   
   if (!['.xls', '.xlsx', '.csv', '.json'].includes(ext)) {
@@ -90,6 +120,18 @@ async function saveAndProcessUploadedCatalogue(file, category = 'auto') {
   const jsonPath = path.join(CATALOGUE_DIR, jsonFilename);
   fs.writeFileSync(jsonPath, JSON.stringify(rows, null, 2), 'utf8');
 
+  // 4b. Persist user-selected upload category so arbitrary hospital filenames stay in the chosen tab
+  const meta = readCatalogueMeta();
+  const base = originalName.replace(/\.[^/.]+$/, '');
+  meta[base] = {
+    filename: originalName,
+    type: assignedType,
+    category: String(category || 'auto'),
+    pcuCode: detectedPcu,
+    uploadedAt: new Date().toISOString()
+  };
+  writeCatalogueMeta(meta);
+
   // 5. Auto-backup the catalogue file to backup/ directory
   try {
     const backupService = require('./backupService');
@@ -116,7 +158,12 @@ function getAvailableFiles() {
   }
 
   const entries = fs.readdirSync(CATALOGUE_DIR);
-  const validFiles = entries.filter(f => f.endsWith('.xls') || f.endsWith('.xlsx') || f.endsWith('.json'));
+  const validFiles = entries.filter(f =>
+    !f.startsWith('.') &&
+    !f.startsWith('_catalogue_meta') &&
+    (f.endsWith('.xls') || f.endsWith('.xlsx') || f.endsWith('.json'))
+  );
+  const meta = readCatalogueMeta();
 
   // Prioritize showing primary Excel files or standalone JSON files
   const fileMap = new Map();
@@ -127,14 +174,18 @@ function getAvailableFiles() {
     const fullPath = path.join(CATALOGUE_DIR, f);
     const stat = fs.statSync(fullPath);
 
-    let type = 'other';
     const pcuMatch = f.match(/(?:APPROVED_)?(\d{5})/i);
-    const pcuCode = pcuMatch ? pcuMatch[1] : null;
+    const savedMeta = meta[base] || meta[f];
+    const pcuCode = pcuMatch ? pcuMatch[1] : (savedMeta?.pcuCode || null);
+    const savedType = normalizeCatalogueType(savedMeta?.type || savedMeta?.category);
 
-    if (f.includes('11135') || f.includes('สมุนไพร')) {
-      type = 'saraphi_herbs';
-    } else if (f.toLowerCase().includes('approved') || pcuCode) {
-      type = 'pcu_approved';
+    let type = savedType || 'other';
+    if (!savedType) {
+      if (f.includes('11135') || f.includes('สมุนไพร')) {
+        type = 'saraphi_herbs';
+      } else if (f.toLowerCase().includes('approved') || pcuCode) {
+        type = 'pcu_approved';
+      }
     }
 
     // Try reading item count from json if available
@@ -166,11 +217,12 @@ function getAvailableFiles() {
         existing.primaryExt = ext;
         existing.size = stat.size;
       }
+      if (stat.mtime > existing.updatedAt) existing.updatedAt = stat.mtime;
       if (itemCount !== null) existing.itemCount = itemCount;
     }
   });
 
-  return Array.from(fileMap.values());
+  return Array.from(fileMap.values()).sort((a, b) => new Date(b.updatedAt) - new Date(a.updatedAt));
 }
 
 /**
@@ -443,7 +495,7 @@ async function auditSaraphiHerbs(filename = null) {
   let targetFile = filename;
   if (!targetFile) {
     const files = getAvailableFiles();
-    const herbFile = files.find(f => f.type === 'saraphi_herbs');
+    const herbFile = files.find(f => f.type === 'saraphi_herbs' || f.type === 'hospital_shared');
     targetFile = herbFile ? herbFile.filename : null;
   }
 

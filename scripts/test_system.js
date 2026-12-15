@@ -51,7 +51,8 @@ function startServer() {
         PORT: String(PORT),
         JHCIS_MODE: 'demo',
         JHCIS_DATA_DIR: DATA_DIR,
-        JHCIS_CONFIG_FILE: CONFIG_TEST
+        JHCIS_CONFIG_FILE: CONFIG_TEST,
+        JHCIS_CATALOGUE_DIR: path.join(DATA_DIR, 'drugcatalogue')
       },
       stdio: ['ignore', 'pipe', 'pipe']
     });
@@ -895,6 +896,64 @@ async function run() {
     afterCloseDrugRes.data?.data?.openedBottle === null &&
     Number(afterCloseDrugRes.data?.data?.hybridSummary?.mainStoreBalance || 0) === preCloseMainBal,
     `isFloor=${floorData?.isFloorStock}, counterBal=${floorData?.hybridSummary?.counterBalance}, budExpire=${floorData?.openedBottle?.budExpireDate}, closedBalMatch=${Number(afterCloseDrugRes.data?.data?.hybridSummary?.mainStoreBalance || 0) === preCloseMainBal}`
+  );
+
+  // ---------- 16f. CATALOGUE UPLOAD CATEGORY METADATA (จำหมวด CUP / รพ.สต. ไม่ขึ้นกับชื่อไฟล์) ----------
+  const sampleCupPayload = JSON.stringify([
+    {
+      HOSPDRUGCODE: 'CUP-901',
+      TMTID: '777888',
+      GENERICNAME: 'ฟ้าทะลายโจรแคปซูล',
+      TRADENAME: 'Fah Talai Jone CUP Test',
+      UNITPRICE: '25',
+      NDC24: '410000000000000000000001'
+    }
+  ]);
+
+  const cupForm = new FormData();
+  cupForm.append('category', 'hospital_herbs');
+  cupForm.append('file', new Blob([sampleCupPayload], { type: 'application/json' }), 'APPROVED_10700_CUP.json');
+  const cupUpFetch = await fetch(`${BASE}/api/catalogue/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}` },
+    body: cupForm
+  });
+  const cupUpData = await cupUpFetch.json().catch(() => ({}));
+
+  const catFilesRes1 = await api('GET', '/api/catalogue/files', null, TOKEN);
+  const catFiles1 = catFilesRes1.data?.files || [];
+  const metaHidden = !catFiles1.some(f => f.filename === '_catalogue_meta.json');
+  const cupFileEntry1 = catFiles1.find(f => f.filename === 'APPROVED_10700_CUP.json');
+
+  const cupAuditRes = await api('GET', '/api/catalogue/audit/herbs', null, TOKEN);
+  const cupAuditData = cupAuditRes.data?.data || {};
+
+  const pcuReupForm = new FormData();
+  pcuReupForm.append('category', 'pcu_approved');
+  pcuReupForm.append('file', new Blob([sampleCupPayload], { type: 'application/json' }), 'APPROVED_10700_CUP.json');
+  const pcuReupFetch = await fetch(`${BASE}/api/catalogue/upload`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${TOKEN}` },
+    body: pcuReupForm
+  });
+  const pcuReupData = await pcuReupFetch.json().catch(() => ({}));
+
+  const catFilesRes2 = await api('GET', '/api/catalogue/files', null, TOKEN);
+  const cupFileEntry2 = (catFilesRes2.data?.files || []).find(f => f.filename === 'APPROVED_10700_CUP.json');
+
+  log('CATALOGUE CATEGORY METADATA: อัปโหลดไฟล์ รพ.แม่ข่ายชื่อใดก็ได้คงอยู่หมวด CUP + ซ่อน _catalogue_meta.json + อัปเดตหมวดใหม่ได้',
+    cupUpFetch.status === 200 &&
+    cupUpData?.success === true &&
+    cupUpData?.data?.type === 'saraphi_herbs' &&
+    metaHidden &&
+    cupFileEntry1?.type === 'saraphi_herbs' &&
+    cupAuditRes.status === 200 &&
+    !cupAuditData.emptyCatalogue &&
+    cupAuditData?.summary?.total === 1 &&
+    pcuReupFetch.status === 200 &&
+    pcuReupData?.success === true &&
+    cupFileEntry2?.type === 'pcu_approved',
+    `up1=${cupUpData?.data?.type}, fileType1=${cupFileEntry1?.type}, auditTotal=${cupAuditData?.summary?.total}, fileType2=${cupFileEntry2?.type}, metaHidden=${metaHidden}`
   );
 
 
