@@ -18,7 +18,9 @@ const PROJECT_ROOT = path.resolve(__dirname, '../../..');
 const BACKUP_DIR = process.env.JHCIS_DATA_DIR
   ? path.join(path.resolve(process.env.JHCIS_DATA_DIR), 'backup')
   : path.join(PROJECT_ROOT, 'backup');
-const CATALOGUE_DIR = path.join(PROJECT_ROOT, 'drugcatalogue');
+const CATALOGUE_DIR = process.env.JHCIS_CATALOGUE_DIR
+  ? path.resolve(process.env.JHCIS_CATALOGUE_DIR)
+  : path.join(PROJECT_ROOT, 'drugcatalogue');
 const RECEIVED_PDF_DIR = path.join(PROJECT_ROOT, 'received_documents', 'pdf');
 const RECEIVED_EXCEL_DIR = path.join(PROJECT_ROOT, 'received_documents', 'excel');
 const DATA_DIR = path.resolve(__dirname, '../data');
@@ -508,14 +510,117 @@ function backupCatalogue(sourcePathOrBuffer, filename, reason = 'อัปโห
   }
 }
 
+function isPlainObject(v) {
+  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+}
+
+function readJsonFileSafe(filePath, fallback) {
+  if (!fs.existsSync(filePath)) return fallback;
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').trim().replace(/^\uFEFF/, '');
+    const parsed = JSON.parse(raw);
+    return parsed === null || parsed === undefined ? fallback : parsed;
+  } catch (e) {
+    return fallback;
+  }
+}
+
+const DEFAULT_SAFETY_SETTINGS = {
+  customNsaids: [],
+  customDiuretics: [],
+  customAceiArb: [],
+  excludedDrugs: [],
+  customConflictPairs: []
+};
+
+function readDrugCatalogues() {
+  const result = { meta: {}, files: {} };
+  if (!fs.existsSync(CATALOGUE_DIR)) return result;
+  const metaPath = path.join(CATALOGUE_DIR, '_catalogue_meta.json');
+  const parsedMeta = readJsonFileSafe(metaPath, {});
+  if (isPlainObject(parsedMeta)) result.meta = parsedMeta;
+
+  try {
+    const entries = fs.readdirSync(CATALOGUE_DIR);
+    entries.forEach(name => {
+      if (name.startsWith('.') || name.startsWith('_catalogue_meta') || !name.endsWith('.json')) return;
+      const parsed = readJsonFileSafe(path.join(CATALOGUE_DIR, name), null);
+      if (parsed !== null) {
+        result.files[name] = parsed;
+      }
+    });
+  } catch (e) {}
+  return result;
+}
+
+function countSafetySettings(s) {
+  if (!isPlainObject(s)) return 0;
+  let total = 0;
+  ['customNsaids', 'customDiuretics', 'customAceiArb', 'excludedDrugs', 'customConflictPairs'].forEach(k => {
+    if (Array.isArray(s[k])) total += s[k].length;
+  });
+  return total;
+}
+
+function readCurrentState() {
+  const configPath = CONFIG_FILES.find(p => fs.existsSync(p));
+  const rawConfig = configPath ? readJsonFileSafe(configPath, null) : null;
+  const stockCountsRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'stock_counts.json'), {});
+  const stockCountsAuditRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'stock_counts_audit.json'), []);
+  const receiptsRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'receipts.json'), []);
+  const substockRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'substock_transfers.json'), []);
+  const adjustmentsRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'adjustments.json'), []);
+  const drugSettingsRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'drug_settings.json'), {});
+  const fiscalYearsRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'fiscal_years.json'), { activeFy: null, years: {} });
+  const mappingsRaw = readJsonFileSafe(MAPPINGS_FILE, []);
+  const safetyRaw = readJsonFileSafe(path.join(LOCALDB_DIR, 'safety_settings.json'), { ...DEFAULT_SAFETY_SETTINGS });
+
+  return {
+    config: rawConfig ? sanitizeConfigForBackup(rawConfig) : null,
+    stockCounts: isPlainObject(stockCountsRaw) ? stockCountsRaw : {},
+    stockCountsAudit: Array.isArray(stockCountsAuditRaw) ? stockCountsAuditRaw : [],
+    receipts: Array.isArray(receiptsRaw) ? receiptsRaw : [],
+    substockTransfers: Array.isArray(substockRaw) ? substockRaw : [],
+    adjustments: Array.isArray(adjustmentsRaw) ? adjustmentsRaw : [],
+    drugSettings: isPlainObject(drugSettingsRaw) ? drugSettingsRaw : {},
+    fiscalYears: isPlainObject(fiscalYearsRaw) ? fiscalYearsRaw : { activeFy: null, years: {} },
+    mappings: Array.isArray(mappingsRaw) ? mappingsRaw : [],
+    safetySettings: isPlainObject(safetyRaw) ? { ...DEFAULT_SAFETY_SETTINGS, ...safetyRaw } : { ...DEFAULT_SAFETY_SETTINGS },
+    drugCatalogues: readDrugCatalogues()
+  };
+}
+
+function getLiveBackupSummary() {
+  ensureDir(BACKUP_DIR);
+  const state = readCurrentState();
+  return {
+    backupDir: BACKUP_DIR,
+    counts: {
+      stockCounts: Object.keys(state.stockCounts).length,
+      stockCountsAudit: state.stockCountsAudit.length,
+      receipts: state.receipts.length,
+      receiptItems: state.receipts.reduce((s, r) => s + (Array.isArray(r?.items) ? r.items.length : 0), 0),
+      substockTransfers: state.substockTransfers.length,
+      adjustments: state.adjustments.length,
+      drugSettings: Object.keys(state.drugSettings).length,
+      fiscalYears: isPlainObject(state.fiscalYears?.years) ? Object.keys(state.fiscalYears.years).length : 0,
+      mappings: state.mappings.length,
+      safetySettings: countSafetySettings(state.safetySettings),
+      drugCatalogues: Object.keys(state.drugCatalogues.files || {}).length
+    }
+  };
+}
+
 /**
  * 2g. สร้างภาพรวมสำรองข้อมูลทั้งหมดในจุดเวลาเดียว (Full System Snapshot)
- * รวม config + mappings + drug_settings + stock_counts + สรุปประวัติ ไว้ในไฟล์เดียว
+ * รวม config + mappings + drug_settings + stock_counts + receipts + substock + adjustments + fiscal_years + safety_settings + drug_catalogues
  */
-function createFullSnapshot(reason = 'สำรองข้อมูลทั้งหมด', actor = 'system') {
+function createFullSnapshot(reason = 'สำรองข้อมูลทั้งหมด', actor = 'system', options = {}) {
   ensureDir(BACKUP_DIR);
   try {
+    const state = readCurrentState();
     const snapshot = {
+      schemaVersion: 2,
       version: '1.1.0',
       createdAt: new Date().toISOString(),
       reason,
@@ -524,133 +629,89 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
         nodeVersion: process.version,
         platform: process.platform
       },
-      config: null,
-      mappings: [],
-      drugSettings: {},
-      stockCounts: {},
+      config: state.config,
+      mappings: state.mappings,
+      drugSettings: state.drugSettings,
+      stockCounts: state.stockCounts,
       stockCountsSummary: {
-        totalItems: 0,
-        keys: []
+        totalItems: Object.keys(state.stockCounts).length,
+        keys: Object.keys(state.stockCounts).slice(0, 100)
       },
-      stockCountsAudit: [],
-      receipts: [],
+      stockCountsAudit: state.stockCountsAudit,
+      receipts: state.receipts,
       receiptsSummary: {
-        totalReceipts: 0,
-        totalItems: 0
+        totalReceipts: state.receipts.length,
+        totalItems: state.receipts.reduce((s, r) => s + (Array.isArray(r?.items) ? r.items.length : 0), 0)
       },
-      substockTransfers: [],
-      substockTransfersCount: 0,
-      adjustments: [],
-      fiscalYears: null
+      substockTransfers: state.substockTransfers,
+      substockTransfersCount: state.substockTransfers.length,
+      adjustments: state.adjustments,
+      fiscalYears: fs.existsSync(path.join(LOCALDB_DIR, 'fiscal_years.json')) ? state.fiscalYears : null,
+      safetySettings: state.safetySettings,
+      drugCatalogues: state.drugCatalogues
     };
 
-    // 1. Config (ซ่อนรหัสผ่าน DB เสมอ)
-    const configPath = CONFIG_FILES.find(p => fs.existsSync(p));
-    if (configPath) {
-      try {
-        snapshot.config = sanitizeConfigForBackup(JSON.parse(fs.readFileSync(configPath, 'utf8')));
-      } catch (e) {}
+    const summary = {
+      stockCounts: Object.keys(snapshot.stockCounts).length,
+      stockCountsAudit: snapshot.stockCountsAudit.length,
+      receipts: snapshot.receipts.length,
+      receiptItems: snapshot.receiptsSummary.totalItems,
+      substockTransfers: snapshot.substockTransfers.length,
+      adjustments: snapshot.adjustments.length,
+      drugSettings: Object.keys(snapshot.drugSettings).length,
+      fiscalYears: isPlainObject(snapshot.fiscalYears?.years) ? Object.keys(snapshot.fiscalYears.years).length : 0,
+      mappings: snapshot.mappings.length,
+      safetySettings: countSafetySettings(snapshot.safetySettings),
+      drugCatalogues: Object.keys(snapshot.drugCatalogues.files || {}).length
+    };
+
+    let customSavedPath = null;
+    if (options && options.targetDir !== undefined && options.targetDir !== null && String(options.targetDir).trim() !== '') {
+      const rawTarget = String(options.targetDir).trim();
+      if (rawTarget.includes('\0') || !path.isAbsolute(rawTarget)) {
+        const err = new Error('กรุณาระบุโฟลเดอร์ปลายทางแบบ Absolute Path ที่ถูกต้อง (เช่น D:\\Backup_DrugStore)');
+        err.status = 400;
+        throw err;
+      }
+      const resolvedTargetDir = path.resolve(rawTarget);
+      ensureDir(resolvedTargetDir);
+      customSavedPath = path.join(resolvedTargetDir, `full_snapshot_${getTimestampStr(new Date(snapshot.createdAt))}.json`);
     }
 
-    // 2. Mappings
-    const mappingsPath = MAPPINGS_FILE;
-    if (fs.existsSync(mappingsPath)) {
-      try { snapshot.mappings = JSON.parse(fs.readFileSync(mappingsPath, 'utf8')); } catch (e) {}
-    }
-
-    // 3. Drug Settings
-    const settingsPath = path.join(LOCALDB_DIR, 'drug_settings.json');
-    if (fs.existsSync(settingsPath)) {
-      try { snapshot.drugSettings = JSON.parse(fs.readFileSync(settingsPath, 'utf8')); } catch (e) {}
-    }
-
-    // 4. Stock Counts & Count Audit History
-    const countsPath = path.join(LOCALDB_DIR, 'stock_counts.json');
-    if (fs.existsSync(countsPath)) {
-      try {
-        const counts = JSON.parse(fs.readFileSync(countsPath, 'utf8'));
-        snapshot.stockCounts = counts;
-        snapshot.stockCountsSummary = {
-          totalItems: Object.keys(counts).length,
-          keys: Object.keys(counts).slice(0, 100)
-        };
-      } catch (e) {}
-    }
-
-    const countsAuditPath = path.join(LOCALDB_DIR, 'stock_counts_audit.json');
-    if (fs.existsSync(countsAuditPath)) {
-      try {
-        const audit = JSON.parse(fs.readFileSync(countsAuditPath, 'utf8'));
-        if (Array.isArray(audit)) snapshot.stockCountsAudit = audit;
-      } catch (e) {}
-    }
-
-    // 5. Receipts
-    const receiptsPath = path.join(LOCALDB_DIR, 'receipts.json');
-    if (fs.existsSync(receiptsPath)) {
-      try {
-        const receipts = JSON.parse(fs.readFileSync(receiptsPath, 'utf8'));
-        if (Array.isArray(receipts)) {
-          snapshot.receipts = receipts;
-          snapshot.receiptsSummary = {
-            totalReceipts: receipts.length,
-            totalItems: receipts.reduce((s, r) => s + (Array.isArray(r.items) ? r.items.length : 0), 0)
-          };
-        }
-      } catch (e) {}
-    }
-
-    // 6. Substock Transfers
-    const substockPath = path.join(LOCALDB_DIR, 'substock_transfers.json');
-    if (fs.existsSync(substockPath)) {
-      try {
-        const transfers = JSON.parse(fs.readFileSync(substockPath, 'utf8'));
-        if (Array.isArray(transfers)) {
-          snapshot.substockTransfers = transfers;
-          snapshot.substockTransfersCount = transfers.length;
-        }
-      } catch (e) {}
-    }
-
-    // 7. Adjustments
-    const adjustmentsPath = path.join(LOCALDB_DIR, 'adjustments.json');
-    if (fs.existsSync(adjustmentsPath)) {
-      try {
-        const adj = JSON.parse(fs.readFileSync(adjustmentsPath, 'utf8'));
-        if (Array.isArray(adj)) snapshot.adjustments = adj;
-      } catch (e) {}
-    }
-
-    // 8. Fiscal Years
-    const fiscalPath = path.join(LOCALDB_DIR, 'fiscal_years.json');
-    if (fs.existsSync(fiscalPath)) {
-      try { snapshot.fiscalYears = JSON.parse(fs.readFileSync(fiscalPath, 'utf8')); } catch (e) {}
-    }
-
-    const ts = getTimestampStr();
+    const ts = getTimestampStr(new Date(snapshot.createdAt));
     const backupName = `full_snapshot_${ts}.json`;
     const targetPath = path.join(BACKUP_DIR, backupName);
     const latestPath = path.join(BACKUP_DIR, 'full_snapshot_latest.json');
 
     const jsonStr = JSON.stringify(snapshot, null, 2);
+    const sizeBytes = Buffer.byteLength(jsonStr, 'utf8');
     fs.writeFileSync(targetPath, jsonStr, 'utf8');
     fs.writeFileSync(latestPath, jsonStr, 'utf8');
+
+    if (customSavedPath) {
+      customSavedPath = path.join(path.dirname(customSavedPath), backupName);
+      fs.writeFileSync(customSavedPath, jsonStr, 'utf8');
+    }
 
     recordBackupEntry({
       type: 'full_snapshot',
       filename: backupName,
       label: `ภาพรวมข้อมูลระบบครบวงจร (Full Snapshot)`,
-      reason,
+      reason: customSavedPath ? `${reason} (สำเนาที่: ${customSavedPath})` : reason,
       actor,
-      sizeBytes: Buffer.byteLength(jsonStr, 'utf8')
+      sizeBytes
     });
 
-    console.log(`[BACKUP] 🌟 สร้าง Full System Snapshot เรียบร้อย: backup/${backupName}`);
+    console.log(`[BACKUP] 🌟 สร้าง Full System Snapshot เรียบร้อย: backup/${backupName}${customSavedPath ? ` + ${customSavedPath}` : ''}`);
     return {
       success: true,
       filename: backupName,
       path: targetPath,
-      createdAt: snapshot.createdAt
+      customSavedPath,
+      sizeBytes,
+      createdAt: snapshot.createdAt,
+      summary,
+      ...(options && options.returnSnapshot ? { snapshot } : {})
     };
   } catch (err) {
     console.error('[BACKUP] Full snapshot failed:', err.message);
@@ -723,34 +784,350 @@ function writeJsonSafe(filePath, data) {
   }
 }
 
-function isPlainObject(v) {
-  return Boolean(v && typeof v === 'object' && !Array.isArray(v));
+const VALID_RESTORE_MODES = ['new_only', 'merge_overwrite', 'replace_all'];
+
+const SECTION_META = {
+  stockCounts: { label: 'สต็อกยกมา / ผลตรวจนับ', unit: 'รายการ' },
+  stockCountsAudit: { label: 'ประวัติการตรวจนับ', unit: 'รายการ' },
+  receipts: { label: 'ใบรับยาจาก รพ.แม่ข่าย', unit: 'ใบ' },
+  substockTransfers: { label: 'ประวัติเบิกคลังใน (QR)', unit: 'รายการ' },
+  adjustments: { label: 'รายการปรับปรุง/ตัดจำหน่าย', unit: 'รายการ' },
+  drugSettings: { label: 'ตั้งค่ายาเฉพาะ/ขวดใช้ร่วม', unit: 'รายการ' },
+  fiscalYears: { label: 'ข้อมูลปีงบประมาณ', unit: 'ปี' },
+  mappings: { label: 'การจับคู่ยา (Mappings)', unit: 'รายการ' },
+  safetySettings: { label: 'ตั้งค่าเฝ้าระวังยา (Safety)', unit: 'รายการ' },
+  drugCatalogues: { label: 'ไฟล์ Drug Catalogue', unit: 'ไฟล์' }
+};
+
+const RECOGNIZED_KEYS = Object.keys(SECTION_META);
+
+function getReceiptKey(r) {
+  return String(r?.receiveno || '').trim() || `${r?.receivedate || ''}|${r?.supplier || ''}|${r?.createdAt || ''}`;
+}
+
+function getSubstockKey(t) {
+  return String(t?.id || t?.transferNo || '').trim() || `${t?.date || ''}|${t?.drugcode || ''}|${t?.lotno || ''}|${t?.amount || ''}|${t?.createdAt || ''}`;
+}
+
+function getAdjustmentKey(a) {
+  return String(a?.id || '').trim() || `${a?.date || ''}|${a?.drugcode || ''}|${a?.category || ''}|${a?.quantity || ''}|${a?.createdAt || ''}`;
+}
+
+function getMappingKey(m) {
+  const pcu = String(m?.pcucode || '').trim();
+  const hos = String(m?.hosdrugcode || '').trim().toLowerCase();
+  const name = String(m?.hospitalDrugName || m?.drugname || '').trim().toLowerCase();
+  if (hos || name) return `${pcu}|${hos}|${name}`;
+  return String(m?.id || JSON.stringify(m));
+}
+
+function getCountAuditKey(a) {
+  return `${a?.ts || ''}|${a?.drugcode || ''}|${a?.action || ''}|${a?.totalAmount ?? ''}`;
+}
+
+function getSafetyPairKey(p) {
+  const a = String(p?.drugcode_a || '').trim().toLowerCase();
+  const b = String(p?.drugcode_b || '').trim().toLowerCase();
+  return `pair:${[a, b].sort().join('|')}`;
+}
+
+function diffKeySets(existingKeys, incomingKeys) {
+  const existingSet = new Set(existingKeys);
+  const incomingSet = new Set(incomingKeys);
+  let newItems = 0;
+  let conflicts = 0;
+  let existingOnly = 0;
+  incomingSet.forEach(k => {
+    if (existingSet.has(k)) conflicts += 1;
+    else newItems += 1;
+  });
+  existingSet.forEach(k => {
+    if (!incomingSet.has(k)) existingOnly += 1;
+  });
+  return {
+    existing: existingSet.size,
+    incoming: incomingSet.size,
+    newItems,
+    conflicts,
+    existingOnly
+  };
+}
+
+function mergeObjectSection(existingObj, incomingObj, mode) {
+  const cur = isPlainObject(existingObj) ? existingObj : {};
+  const inc = isPlainObject(incomingObj) ? incomingObj : {};
+  const curKeys = Object.keys(cur);
+  const incKeys = Object.keys(inc);
+  const diff = diffKeySets(curKeys, incKeys);
+
+  if (mode === 'replace_all') {
+    return {
+      result: { ...inc },
+      stats: { added: diff.newItems, overwritten: diff.conflicts, skipped: 0, kept: 0, replacedRemoved: diff.existingOnly }
+    };
+  }
+  const result = { ...cur };
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+  incKeys.forEach(k => {
+    if (Object.prototype.hasOwnProperty.call(cur, k)) {
+      if (mode === 'merge_overwrite') {
+        result[k] = inc[k];
+        overwritten += 1;
+      } else {
+        skipped += 1;
+      }
+    } else {
+      result[k] = inc[k];
+      added += 1;
+    }
+  });
+  return {
+    result,
+    stats: { added, overwritten, skipped, kept: diff.existingOnly, replacedRemoved: 0 }
+  };
+}
+
+function mergeArraySection(existingArr, incomingArr, keyFn, mode) {
+  const cur = Array.isArray(existingArr) ? existingArr : [];
+  const inc = Array.isArray(incomingArr) ? incomingArr : [];
+  const curKeys = cur.map(keyFn);
+  const incKeys = inc.map(keyFn);
+  const diff = diffKeySets(curKeys, incKeys);
+
+  if (mode === 'replace_all') {
+    return {
+      result: [...inc],
+      stats: { added: diff.newItems, overwritten: diff.conflicts, skipped: 0, kept: 0, replacedRemoved: diff.existingOnly }
+    };
+  }
+
+  const indexByKey = new Map();
+  const result = [];
+  cur.forEach(item => {
+    const k = keyFn(item);
+    indexByKey.set(k, result.length);
+    result.push(item);
+  });
+
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+  const seenIncoming = new Set();
+  inc.forEach(item => {
+    const k = keyFn(item);
+    if (seenIncoming.has(k)) {
+      if (mode === 'merge_overwrite') {
+        result[indexByKey.get(k)] = item;
+      }
+      return;
+    }
+    seenIncoming.add(k);
+    if (indexByKey.has(k)) {
+      if (mode === 'merge_overwrite') {
+        result[indexByKey.get(k)] = item;
+        overwritten += 1;
+      } else {
+        skipped += 1;
+      }
+    } else {
+      indexByKey.set(k, result.length);
+      result.push(item);
+      added += 1;
+    }
+  });
+
+  return {
+    result,
+    stats: { added, overwritten, skipped, kept: diff.existingOnly, replacedRemoved: 0 }
+  };
+}
+
+function extractSafetyKeys(safetyObj) {
+  if (!isPlainObject(safetyObj)) return [];
+  const keys = [];
+  ['customNsaids', 'customDiuretics', 'customAceiArb', 'excludedDrugs'].forEach(group => {
+    if (Array.isArray(safetyObj[group])) {
+      safetyObj[group].forEach(code => keys.push(`${group}:${String(code).trim()}`));
+    }
+  });
+  if (Array.isArray(safetyObj.customConflictPairs)) {
+    safetyObj.customConflictPairs.forEach(p => keys.push(getSafetyPairKey(p)));
+  }
+  return keys;
+}
+
+function mergeSafetySettings(existingObj, incomingObj, mode) {
+  const cur = { ...DEFAULT_SAFETY_SETTINGS, ...(isPlainObject(existingObj) ? existingObj : {}) };
+  const inc = { ...DEFAULT_SAFETY_SETTINGS, ...(isPlainObject(incomingObj) ? incomingObj : {}) };
+  if (mode === 'replace_all') {
+    const diff = diffKeySets(extractSafetyKeys(cur), extractSafetyKeys(inc));
+    return {
+      result: inc,
+      stats: { added: diff.newItems, overwritten: diff.conflicts, skipped: 0, kept: 0, replacedRemoved: diff.existingOnly }
+    };
+  }
+  const result = {};
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+  let kept = 0;
+
+  ['customNsaids', 'customDiuretics', 'customAceiArb', 'excludedDrugs'].forEach(group => {
+    const merged = mergeArraySection(cur[group], inc[group], c => String(c).trim(), mode);
+    result[group] = merged.result;
+    added += merged.stats.added;
+    overwritten += merged.stats.overwritten;
+    skipped += merged.stats.skipped;
+    kept += merged.stats.kept;
+  });
+  const mergedPairs = mergeArraySection(cur.customConflictPairs, inc.customConflictPairs, getSafetyPairKey, mode);
+  result.customConflictPairs = mergedPairs.result;
+  added += mergedPairs.stats.added;
+  overwritten += mergedPairs.stats.overwritten;
+  skipped += mergedPairs.stats.skipped;
+  kept += mergedPairs.stats.kept;
+
+  return {
+    result,
+    stats: { added, overwritten, skipped, kept, replacedRemoved: 0 }
+  };
+}
+
+function normalizeCatalogueBaseName(filename) {
+  return path.basename(String(filename || '')).replace(/\.[^/.]+$/, '');
+}
+
+function normalizeSingleBackupToSnapshot(filename) {
+  const safeFilename = path.basename(String(filename || ''));
+  const sourcePath = path.join(BACKUP_DIR, safeFilename);
+  if (!fs.existsSync(sourcePath)) {
+    const err = new Error(`ไม่พบไฟล์สำรอง "${safeFilename}" ในโฟลเดอร์ backup`);
+    err.status = 404;
+    throw err;
+  }
+  const parsed = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
+  if (safeFilename.startsWith('full_snapshot_')) return parsed;
+  if (safeFilename.startsWith('mappings_')) return { mappings: parsed };
+  if (safeFilename.startsWith('stock_counts_')) return { stockCounts: parsed };
+  if (safeFilename.startsWith('drug_settings_')) return { drugSettings: parsed };
+  if (safeFilename.startsWith('receipts_')) return { receipts: parsed };
+  if (safeFilename.startsWith('substock_transfers_')) return { substockTransfers: parsed };
+  if (safeFilename.startsWith('fiscal_years_')) return { fiscalYears: parsed };
+  const err = new Error(`ไม่รองรับการตรวจสอบ/กู้คืนสำหรับไฟล์ประเภทนี้ (${safeFilename})`);
+  err.status = 400;
+  throw err;
+}
+
+/**
+ * 3b. ตรวจสอบเปรียบเทียบไฟล์สำรองกับข้อมูลปัจจุบันก่อนกู้คืน (Pre-Restore Diff Preview)
+ */
+function previewRestoreSnapshot({ snapshot, filename } = {}) {
+  const resolved = snapshot && isPlainObject(snapshot)
+    ? snapshot
+    : (filename ? normalizeSingleBackupToSnapshot(filename) : null);
+
+  if (!isPlainObject(resolved)) {
+    const err = new Error('กรุณาเลือกไฟล์ Snapshot (.json) หรือไฟล์สำรองข้อมูลที่ถูกต้อง');
+    err.status = 400;
+    throw err;
+  }
+
+  const hasAnySection = RECOGNIZED_KEYS.some(k => resolved[k] !== undefined && resolved[k] !== null);
+  if (!hasAnySection) {
+    const err = new Error('ไม่พบข้อมูลคลังยา (stockCounts, receipts, mappings ฯลฯ) ในไฟล์สำรองที่เลือก');
+    err.status = 400;
+    throw err;
+  }
+
+  const current = readCurrentState();
+  const sections = [];
+  const totals = { existing: 0, incoming: 0, newItems: 0, conflicts: 0, existingOnly: 0 };
+
+  const pushSection = (key, diff) => {
+    sections.push({
+      key,
+      label: SECTION_META[key].label,
+      unit: SECTION_META[key].unit,
+      ...diff,
+      includedInBackup: true
+    });
+    totals.existing += diff.existing;
+    totals.incoming += diff.incoming;
+    totals.newItems += diff.newItems;
+    totals.conflicts += diff.conflicts;
+    totals.existingOnly += diff.existingOnly;
+  };
+
+  if (isPlainObject(resolved.stockCounts)) {
+    pushSection('stockCounts', diffKeySets(Object.keys(current.stockCounts), Object.keys(resolved.stockCounts)));
+  }
+  if (Array.isArray(resolved.stockCountsAudit)) {
+    pushSection('stockCountsAudit', diffKeySets(current.stockCountsAudit.map(getCountAuditKey), resolved.stockCountsAudit.map(getCountAuditKey)));
+  }
+  if (Array.isArray(resolved.receipts)) {
+    pushSection('receipts', diffKeySets(current.receipts.map(getReceiptKey), resolved.receipts.map(getReceiptKey)));
+  }
+  if (Array.isArray(resolved.substockTransfers)) {
+    pushSection('substockTransfers', diffKeySets(current.substockTransfers.map(getSubstockKey), resolved.substockTransfers.map(getSubstockKey)));
+  }
+  if (Array.isArray(resolved.adjustments)) {
+    pushSection('adjustments', diffKeySets(current.adjustments.map(getAdjustmentKey), resolved.adjustments.map(getAdjustmentKey)));
+  }
+  if (isPlainObject(resolved.drugSettings)) {
+    pushSection('drugSettings', diffKeySets(Object.keys(current.drugSettings), Object.keys(resolved.drugSettings)));
+  }
+  if (isPlainObject(resolved.fiscalYears)) {
+    const curYears = isPlainObject(current.fiscalYears?.years) ? Object.keys(current.fiscalYears.years) : [];
+    const incYears = isPlainObject(resolved.fiscalYears?.years) ? Object.keys(resolved.fiscalYears.years) : [];
+    pushSection('fiscalYears', diffKeySets(curYears, incYears));
+  }
+  if (Array.isArray(resolved.mappings)) {
+    pushSection('mappings', diffKeySets(current.mappings.map(getMappingKey), resolved.mappings.map(getMappingKey)));
+  }
+  if (isPlainObject(resolved.safetySettings)) {
+    pushSection('safetySettings', diffKeySets(extractSafetyKeys(current.safetySettings), extractSafetyKeys(resolved.safetySettings)));
+  }
+  if (isPlainObject(resolved.drugCatalogues) && isPlainObject(resolved.drugCatalogues.files)) {
+    const curCatBases = Object.keys(current.drugCatalogues.files || {}).map(normalizeCatalogueBaseName);
+    const incCatBases = Object.keys(resolved.drugCatalogues.files || {}).map(normalizeCatalogueBaseName);
+    pushSection('drugCatalogues', diffKeySets(curCatBases, incCatBases));
+  }
+
+  return {
+    sourceName: filename ? path.basename(filename) : 'ไฟล์สำรองที่เลือกจากเครื่อง',
+    backupCreatedAt: resolved.createdAt || null,
+    backupReason: resolved.reason || '',
+    hasExistingData: totals.existing > 0,
+    hasConflicts: totals.conflicts > 0,
+    hasSafeConfig: isPlainObject(resolved.config),
+    totals,
+    sections
+  };
 }
 
 /**
  * 4a. นำเข้า/กู้คืนข้อมูลทั้งระบบจากไฟล์ Full Snapshot (.json)
- * - คืนค่า stockCounts, stockCountsAudit, receipts, drugSettings, substockTransfers, adjustments, fiscalYears, mappings
+ * - รองรับ 3 โหมด: 'new_only' | 'merge_overwrite' | 'replace_all'
  * - ไม่เขียนทับ config การเชื่อมต่อ JHCIS (host/port/user/password/db) และไม่แตะต้อง 2FA (mfa_users.json) / sessions
- * - Reload stores + mappings ในหน่วยความจำทันทีโดยไม่ต้องรีสตาร์ทเซิร์ฟเวอร์
+ * - Reload stores + mappings + safety + config ในหน่วยความจำทันทีโดยไม่ต้องรีสตาร์ทเซิร์ฟเวอร์
  */
-function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = false, skipPreBackup = false } = {}) {
+function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = false, mode = 'replace_all', skipPreBackup = false } = {}) {
   if (!isPlainObject(snapshot)) {
     const err = new Error('ไฟล์ Snapshot ไม่ถูกต้อง (ต้องเป็น JSON Object)');
     err.status = 400;
     throw err;
   }
 
-  const recognizedKeys = [
-    'stockCounts',
-    'stockCountsAudit',
-    'receipts',
-    'mappings',
-    'drugSettings',
-    'substockTransfers',
-    'adjustments',
-    'fiscalYears'
-  ];
-  const hasAnySection = recognizedKeys.some(k => snapshot[k] !== undefined && snapshot[k] !== null);
+  const resolvedMode = String(mode || 'replace_all').trim();
+  if (!VALID_RESTORE_MODES.includes(resolvedMode)) {
+    const err = new Error(`โหมดการกู้คืนไม่ถูกต้อง (${resolvedMode}) — ต้องเป็น: ${VALID_RESTORE_MODES.join(', ')}`);
+    err.status = 400;
+    throw err;
+  }
+
+  const hasAnySection = RECOGNIZED_KEYS.some(k => snapshot[k] !== undefined && snapshot[k] !== null);
   if (!hasAnySection) {
     const err = new Error('ไม่พบข้อมูลคลังยา (stockCounts, receipts, mappings ฯลฯ) ในไฟล์ Snapshot ที่อัปโหลด');
     err.status = 400;
@@ -760,13 +1137,14 @@ function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = 
   // สำรองข้อมูลปัจจุบันเก็บไว้ก่อนเขียนทับ (ปลอดภัย สามารถย้อนกลับได้)
   if (!skipPreBackup) {
     try {
-      createFullSnapshot('สำรองข้อมูลอัตโนมัติก่อนนำเข้า/กู้คืน Full Snapshot', actor);
+      createFullSnapshot(`สำรองข้อมูลอัตโนมัติก่อนกู้คืน (${resolvedMode})`, actor);
     } catch (e) {
       console.warn('[BACKUP] Pre-import snapshot failed (continuing restore):', e.message);
     }
   }
 
   ensureDir(LOCALDB_DIR);
+  const current = readCurrentState();
 
   const summary = {
     stockCounts: 0,
@@ -777,48 +1155,155 @@ function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = 
     drugSettings: 0,
     substockTransfers: 0,
     adjustments: 0,
-    fiscalYears: false
+    fiscalYears: false,
+    safetySettings: 0,
+    drugCatalogues: 0
+  };
+  const details = {
+    mode: resolvedMode,
+    totalAdded: 0,
+    totalOverwritten: 0,
+    totalSkipped: 0,
+    totalKept: 0,
+    bySection: {}
+  };
+
+  const track = (key, stats) => {
+    details.bySection[key] = stats;
+    details.totalAdded += stats.added || 0;
+    details.totalOverwritten += stats.overwritten || 0;
+    details.totalSkipped += stats.skipped || 0;
+    details.totalKept += stats.kept || 0;
   };
 
   if (isPlainObject(snapshot.stockCounts)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'stock_counts.json'), snapshot.stockCounts);
-    summary.stockCounts = Object.keys(snapshot.stockCounts).length;
+    const merged = mergeObjectSection(current.stockCounts, snapshot.stockCounts, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'stock_counts.json'), merged.result);
+    summary.stockCounts = Object.keys(merged.result).length;
+    track('stockCounts', merged.stats);
   }
 
   if (Array.isArray(snapshot.stockCountsAudit)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'stock_counts_audit.json'), snapshot.stockCountsAudit);
-    summary.stockCountsAudit = snapshot.stockCountsAudit.length;
+    const merged = mergeArraySection(current.stockCountsAudit, snapshot.stockCountsAudit, getCountAuditKey, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'stock_counts_audit.json'), merged.result);
+    summary.stockCountsAudit = merged.result.length;
+    track('stockCountsAudit', merged.stats);
   }
 
   if (Array.isArray(snapshot.receipts)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'receipts.json'), snapshot.receipts);
-    summary.receipts = snapshot.receipts.length;
-    summary.receiptItems = snapshot.receipts.reduce((s, r) => s + (Array.isArray(r?.items) ? r.items.length : 0), 0);
+    const merged = mergeArraySection(current.receipts, snapshot.receipts, getReceiptKey, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'receipts.json'), merged.result);
+    summary.receipts = merged.result.length;
+    summary.receiptItems = merged.result.reduce((s, r) => s + (Array.isArray(r?.items) ? r.items.length : 0), 0);
+    track('receipts', merged.stats);
   }
 
   if (isPlainObject(snapshot.drugSettings)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'drug_settings.json'), snapshot.drugSettings);
-    summary.drugSettings = Object.keys(snapshot.drugSettings).length;
+    const merged = mergeObjectSection(current.drugSettings, snapshot.drugSettings, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'drug_settings.json'), merged.result);
+    summary.drugSettings = Object.keys(merged.result).length;
+    track('drugSettings', merged.stats);
   }
 
   if (Array.isArray(snapshot.substockTransfers)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'substock_transfers.json'), snapshot.substockTransfers);
-    summary.substockTransfers = snapshot.substockTransfers.length;
+    const merged = mergeArraySection(current.substockTransfers, snapshot.substockTransfers, getSubstockKey, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'substock_transfers.json'), merged.result);
+    summary.substockTransfers = merged.result.length;
+    track('substockTransfers', merged.stats);
   }
 
   if (Array.isArray(snapshot.adjustments)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'adjustments.json'), snapshot.adjustments);
-    summary.adjustments = snapshot.adjustments.length;
+    const merged = mergeArraySection(current.adjustments, snapshot.adjustments, getAdjustmentKey, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'adjustments.json'), merged.result);
+    summary.adjustments = merged.result.length;
+    track('adjustments', merged.stats);
   }
 
   if (isPlainObject(snapshot.fiscalYears)) {
-    writeJsonSafe(path.join(LOCALDB_DIR, 'fiscal_years.json'), snapshot.fiscalYears);
+    const curYears = isPlainObject(current.fiscalYears?.years) ? current.fiscalYears.years : {};
+    const incYears = isPlainObject(snapshot.fiscalYears?.years) ? snapshot.fiscalYears.years : {};
+    const mergedYears = mergeObjectSection(curYears, incYears, resolvedMode);
+    const nextFy = resolvedMode === 'replace_all'
+      ? { ...snapshot.fiscalYears }
+      : {
+          activeFy: resolvedMode === 'merge_overwrite'
+            ? (snapshot.fiscalYears.activeFy || current.fiscalYears?.activeFy || null)
+            : (current.fiscalYears?.activeFy || snapshot.fiscalYears.activeFy || null),
+          years: mergedYears.result
+        };
+    writeJsonSafe(path.join(LOCALDB_DIR, 'fiscal_years.json'), nextFy);
     summary.fiscalYears = true;
+    track('fiscalYears', mergedYears.stats);
   }
 
   if (Array.isArray(snapshot.mappings)) {
-    writeJsonSafe(MAPPINGS_FILE, snapshot.mappings);
-    summary.mappings = snapshot.mappings.length;
+    const merged = mergeArraySection(current.mappings, snapshot.mappings, getMappingKey, resolvedMode);
+    writeJsonSafe(MAPPINGS_FILE, merged.result);
+    summary.mappings = merged.result.length;
+    track('mappings', merged.stats);
+  }
+
+  if (isPlainObject(snapshot.safetySettings)) {
+    const merged = mergeSafetySettings(current.safetySettings, snapshot.safetySettings, resolvedMode);
+    writeJsonSafe(path.join(LOCALDB_DIR, 'safety_settings.json'), merged.result);
+    summary.safetySettings = countSafetySettings(merged.result);
+    track('safetySettings', merged.stats);
+  }
+
+  if (isPlainObject(snapshot.drugCatalogues) && isPlainObject(snapshot.drugCatalogues.files)) {
+    ensureDir(CATALOGUE_DIR);
+    const curMeta = isPlainObject(current.drugCatalogues.meta) ? current.drugCatalogues.meta : {};
+    const incMeta = isPlainObject(snapshot.drugCatalogues.meta) ? snapshot.drugCatalogues.meta : {};
+    const curFiles = isPlainObject(current.drugCatalogues.files) ? current.drugCatalogues.files : {};
+    const incFiles = snapshot.drugCatalogues.files;
+
+    const curBaseSet = new Set(Object.keys(curFiles).map(normalizeCatalogueBaseName));
+    const incBaseKeys = Object.keys(incFiles).map(k => ({ safeName: path.basename(k), base: normalizeCatalogueBaseName(k), data: incFiles[k] }));
+    const diff = diffKeySets(Array.from(curBaseSet), incBaseKeys.map(x => x.base));
+
+    let added = 0;
+    let overwritten = 0;
+    let skipped = 0;
+    const nextMeta = resolvedMode === 'replace_all' ? { ...incMeta } : { ...curMeta };
+
+    if (resolvedMode === 'replace_all') {
+      fs.readdirSync(CATALOGUE_DIR).forEach(f => {
+        if (f === 'README.txt') return;
+        if (f.endsWith('.json') || f.endsWith('.xls') || f.endsWith('.xlsx')) {
+          try { fs.unlinkSync(path.join(CATALOGUE_DIR, f)); } catch (e) {}
+        }
+      });
+      incBaseKeys.forEach(item => {
+        if (!item.safeName || item.safeName.startsWith('.') || item.safeName.startsWith('_catalogue_meta')) return;
+        writeJsonSafe(path.join(CATALOGUE_DIR, item.safeName), item.data);
+        if (curBaseSet.has(item.base)) overwritten += 1;
+        else added += 1;
+      });
+      writeJsonSafe(path.join(CATALOGUE_DIR, '_catalogue_meta.json'), nextMeta);
+      track('drugCatalogues', { added, overwritten, skipped: 0, kept: 0, replacedRemoved: diff.existingOnly });
+    } else {
+      incBaseKeys.forEach(item => {
+        if (!item.safeName || item.safeName.startsWith('.') || item.safeName.startsWith('_catalogue_meta')) return;
+        const exists = curBaseSet.has(item.base);
+        if (exists) {
+          if (resolvedMode === 'merge_overwrite') {
+            writeJsonSafe(path.join(CATALOGUE_DIR, item.safeName), item.data);
+            if (isPlainObject(incMeta[item.base])) nextMeta[item.base] = incMeta[item.base];
+            overwritten += 1;
+          } else {
+            skipped += 1;
+          }
+        } else {
+          writeJsonSafe(path.join(CATALOGUE_DIR, item.safeName), item.data);
+          if (isPlainObject(incMeta[item.base])) nextMeta[item.base] = incMeta[item.base];
+          added += 1;
+        }
+      });
+      writeJsonSafe(path.join(CATALOGUE_DIR, '_catalogue_meta.json'), nextMeta);
+      track('drugCatalogues', { added, overwritten, skipped, kept: diff.existingOnly, replacedRemoved: 0 });
+    }
+
+    summary.drugCatalogues = Object.keys(readDrugCatalogues().files).length;
   }
 
   // ถ้าเลือกนำเข้าข้อมูลหน่วยบริการด้วย ให้เอาเฉพาะข้อมูลหน่วยบริการ (ห้ามทับ host/port/user/password/database)
@@ -844,6 +1329,10 @@ function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = 
     if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
   } catch (e) {}
   try {
+    const safetyService = require('./safetyService');
+    if (typeof safetyService.reloadSafetyStore === 'function') safetyService.reloadSafetyStore();
+  } catch (e) {}
+  try {
     const db = require('../config/db');
     if (typeof db.reloadMappings === 'function') db.reloadMappings();
     if (includeConfig && typeof db.reloadConfig === 'function') {
@@ -851,19 +1340,27 @@ function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = 
     }
   } catch (e) {}
 
-  console.log(`[BACKUP] ✅ นำเข้า Full Snapshot สำเร็จโดย ${actor}: stockCounts=${summary.stockCounts}, receipts=${summary.receipts}, mappings=${summary.mappings}`);
+  const modeLabels = {
+    new_only: 'บันทึกเฉพาะข้อมูลใหม่',
+    merge_overwrite: 'บันทึกทับข้อมูลเดิมที่ซ้ำ + เพิ่มข้อมูลใหม่',
+    replace_all: 'บันทึกทับทั้งหมด'
+  };
+
+  console.log(`[BACKUP] ✅ กู้คืนข้อมูลสำเร็จ (${resolvedMode}) โดย ${actor}: added=${details.totalAdded}, overwritten=${details.totalOverwritten}, skipped=${details.totalSkipped}`);
   return {
     success: true,
     type: 'full_snapshot',
+    mode: resolvedMode,
     summary,
-    message: `นำเข้าข้อมูลสำเร็จ! (สต็อกยกมา ${summary.stockCounts} รายการ, ใบรับยา ${summary.receipts} ใบ, ผูกยา ${summary.mappings} รายการ, ค่ายาเฉพาะ ${summary.drugSettings} รายการ) — ข้อมูลแสดงผลทันที`
+    details,
+    message: `กู้คืนข้อมูลสำเร็จ (${modeLabels[resolvedMode]})! เพิ่มใหม่ ${details.totalAdded} รายการ, ทับข้อมูลเดิม ${details.totalOverwritten} รายการ, ข้ามรายการเดิม ${details.totalSkipped} รายการ — ข้อมูลแสดงผลทันที`
   };
 }
 
 /**
  * 4. กู้คืนไฟล์จากสำรอง
  */
-function restoreFromBackup(filename, actor = 'admin') {
+function restoreFromBackup(filename, actor = 'admin', options = {}) {
   const safeFilename = path.basename(filename);
   const sourcePath = path.join(BACKUP_DIR, safeFilename);
 
@@ -871,12 +1368,6 @@ function restoreFromBackup(filename, actor = 'admin') {
     const err = new Error(`ไม่พบไฟล์สำรอง "${safeFilename}" ในโฟลเดอร์ backup`);
     err.status = 404;
     throw err;
-  }
-
-  if (safeFilename.startsWith('full_snapshot_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    const parsed = JSON.parse(raw);
-    return restoreFromSnapshotObject(parsed, { actor, includeConfig: false });
   }
 
   if (safeFilename.startsWith('config_')) {
@@ -904,79 +1395,12 @@ function restoreFromBackup(filename, actor = 'admin') {
     return { success: true, type: 'config', message: 'กู้คืนการตั้งค่าระบบเรียบร้อยแล้ว' };
   }
 
-  if (safeFilename.startsWith('mappings_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    const mappingsPath = MAPPINGS_FILE;
-    ensureDir(path.dirname(mappingsPath));
-    fs.writeFileSync(mappingsPath, raw, 'utf8');
-    try {
-      const db = require('../config/db');
-      if (typeof db.reloadMappings === 'function') db.reloadMappings();
-    } catch (e) {}
-    return { success: true, type: 'mappings', message: 'กู้คืนข้อมูลการจับคู่ยาเรียบร้อยแล้ว' };
-  }
-
-  if (safeFilename.startsWith('stock_counts_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    ensureDir(LOCALDB_DIR);
-    const countsPath = path.join(LOCALDB_DIR, 'stock_counts.json');
-    fs.writeFileSync(countsPath, raw, 'utf8');
-    try {
-      const localStore = require('./localStore');
-      if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
-    } catch (e) {}
-    return { success: true, type: 'stock_counts', message: 'กู้คืนยอดยกมาและการตรวจนับสต็อกเรียบร้อยแล้ว' };
-  }
-
-  if (safeFilename.startsWith('drug_settings_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    ensureDir(LOCALDB_DIR);
-    const settingsPath = path.join(LOCALDB_DIR, 'drug_settings.json');
-    fs.writeFileSync(settingsPath, raw, 'utf8');
-    try {
-      const localStore = require('./localStore');
-      if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
-    } catch (e) {}
-    return { success: true, type: 'drug_settings', message: 'กู้คืนการตั้งค่าเฉพาะรายการยาเรียบร้อยแล้ว' };
-  }
-
-  if (safeFilename.startsWith('receipts_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    ensureDir(LOCALDB_DIR);
-    const receiptsPath = path.join(LOCALDB_DIR, 'receipts.json');
-    fs.writeFileSync(receiptsPath, raw, 'utf8');
-    try {
-      const localStore = require('./localStore');
-      if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
-    } catch (e) {}
-    return { success: true, type: 'receipts', message: 'กู้คืนประวัติใบรับยาเรียบร้อยแล้ว' };
-  }
-
-  if (safeFilename.startsWith('substock_transfers_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    ensureDir(LOCALDB_DIR);
-    const transfersPath = path.join(LOCALDB_DIR, 'substock_transfers.json');
-    fs.writeFileSync(transfersPath, raw, 'utf8');
-    try {
-      const localStore = require('./localStore');
-      if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
-    } catch (e) {}
-    return { success: true, type: 'substock_transfers', message: 'กู้คืนประวัติเบิกยาคลังในเรียบร้อยแล้ว' };
-  }
-
-  if (safeFilename.startsWith('fiscal_years_')) {
-    const raw = fs.readFileSync(sourcePath, 'utf8');
-    ensureDir(LOCALDB_DIR);
-    const fyPath = path.join(LOCALDB_DIR, 'fiscal_years.json');
-    fs.writeFileSync(fyPath, raw, 'utf8');
-    try {
-      const localStore = require('./localStore');
-      if (typeof localStore.reloadAllStores === 'function') localStore.reloadAllStores();
-    } catch (e) {}
-    return { success: true, type: 'fiscal_years', message: 'กู้คืนข้อมูลปีงบประมาณเรียบร้อยแล้ว' };
-  }
-
-  throw new Error(`ไม่รองรับการกู้คืนอัตโนมัติสำหรับไฟล์ประเภทนี้ (${safeFilename})`);
+  const snapshot = normalizeSingleBackupToSnapshot(safeFilename);
+  return restoreFromSnapshotObject(snapshot, {
+    actor,
+    includeConfig: Boolean(options.includeConfig),
+    mode: options.mode || 'replace_all'
+  });
 }
 
 module.exports = {
@@ -992,8 +1416,10 @@ module.exports = {
   backupSubstockTransfers,
   backupFiscalYears,
   backupCatalogue,
+  getLiveBackupSummary,
   createFullSnapshot,
   listBackups,
+  previewRestoreSnapshot,
   restoreFromBackup,
   restoreFromSnapshotObject
 };

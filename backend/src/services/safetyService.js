@@ -1089,6 +1089,10 @@ function getSafetyOverrides() {
   return safetySettingsStore.get() || {};
 }
 
+function reloadSafetyStore() {
+  return safetySettingsStore.reload();
+}
+
 module.exports = {
   classifyDrug,
   getDrugClassifications,
@@ -1102,5 +1106,6 @@ module.exports = {
   deleteCustomConflictPair,
   generateSafetyExcelReport,
   getSafetyOverrides,
-  updateSafetyOverrides
+  updateSafetyOverrides,
+  reloadSafetyStore
 };

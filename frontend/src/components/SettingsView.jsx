@@ -24,6 +24,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { api } from '../services/api';
+import { BackupExportModal, RestorePreviewModal } from './BackupRestoreModals';
 
 export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }) {
   const [config, setConfig] = useState({
@@ -57,6 +58,9 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   const [backupActionLoading, setBackupActionLoading] = useState(false);
   const [backupFilter, setBackupFilter] = useState('all');
   const [backupNotice, setBackupNotice] = useState(null);
+  const [showBackupModal, setShowBackupModal] = useState(false);
+  const [restorePreview, setRestorePreview] = useState(null);
+  const [restoreSource, setRestoreSource] = useState(null); // { kind: 'file' | 'snapshot', filename?, snapshot?, label }
   const snapshotInputRef = useRef(null);
 
   // State สำหรับระบบอัปเดตอัตโนมัติ (GitHub Releases Auto-Update)
@@ -203,41 +207,51 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
     }
   };
 
-  const handleCreateSnapshot = async () => {
-    try {
-      setBackupActionLoading(true);
-      setBackupNotice(null);
-      const res = await api.createBackupSnapshot('สำรองข้อมูลด่วนโดยผู้ใช้ผ่านหน้าตั้งค่า');
-      if (res && res.success) {
-        setBackupNotice({ type: 'success', message: 'สร้างไฟล์ภาพรวมสำรองข้อมูลครบวงจร (Full Snapshot) สำเร็จเรียบร้อย!' });
-        await loadBackups();
-      } else {
-        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถสำรองข้อมูลได้' });
-      }
-    } catch (e) {
-      setBackupNotice({ type: 'error', message: e.message || 'เกิดข้อผิดพลาดในการสำรองข้อมูล' });
-    } finally {
-      setBackupActionLoading(false);
-    }
+  const handleBackupComplete = async (notice) => {
+    setBackupNotice(notice);
+    await loadBackups();
   };
 
   const handleRestore = async (file) => {
-    const isConfirmed = window.confirm(`คุณต้องการกู้คืนข้อมูลจากไฟล์ "${file.filename}" ใช่หรือไม่?\n\n⚠️ คำเตือน: ข้อมูลการตั้งค่าปัจจุบันจะถูกแทนที่ด้วยข้อมูลจากไฟล์สำรองนี้`);
-    if (!isConfirmed) return;
+    if (user?.role !== 'admin') {
+      setBackupNotice({ type: 'error', message: 'การกู้คืนข้อมูลต้องเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
+      return;
+    }
+
+    if (file.type === 'config') {
+      const isConfirmed = window.confirm(`คุณต้องการกู้คืนการตั้งค่าระบบจากไฟล์ "${file.filename}" ใช่หรือไม่?\n\n⚠️ คำเตือน: การตั้งค่าปัจจุบันจะถูกแทนที่ด้วยไฟล์นี้ (รหัสผ่าน DB เดิมจะยังคงไว้)`);
+      if (!isConfirmed) return;
+      try {
+        setBackupActionLoading(true);
+        setBackupNotice(null);
+        const res = await api.restoreBackup(file.filename);
+        if (res && res.success) {
+          setBackupNotice({ type: 'success', message: res.message || 'กู้คืนการตั้งค่าระบบเรียบร้อยแล้ว!' });
+          await loadSettings();
+          await loadBackups();
+        } else {
+          setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถกู้คืนข้อมูลได้' });
+        }
+      } catch (e) {
+        setBackupNotice({ type: 'error', message: e.message || 'เกิดข้อผิดพลาดในการกู้คืน' });
+      } finally {
+        setBackupActionLoading(false);
+      }
+      return;
+    }
 
     try {
       setBackupActionLoading(true);
       setBackupNotice(null);
-      const res = await api.restoreBackup(file.filename);
-      if (res && res.success) {
-        setBackupNotice({ type: 'success', message: res.message || 'กู้คืนข้อมูลสำเร็จเรียบร้อย!' });
-        await loadSettings();
-        await loadBackups();
+      const res = await api.previewRestoreBackup({ filename: file.filename });
+      if (res?.success && res.data) {
+        setRestoreSource({ kind: 'file', filename: file.filename, label: file.filename });
+        setRestorePreview(res.data);
       } else {
-        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถกู้คืนข้อมูลได้' });
+        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถตรวจสอบไฟล์สำรองข้อมูลได้' });
       }
     } catch (e) {
-      setBackupNotice({ type: 'error', message: e.message || 'เกิดข้อผิดพลาดในการกู้คืน' });
+      setBackupNotice({ type: 'error', message: e.message || 'เกิดข้อผิดพลาดในการตรวจสอบไฟล์สำรอง' });
     } finally {
       setBackupActionLoading(false);
     }
@@ -262,48 +276,47 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
         return;
       }
 
-      const hasAny = ['stockCounts', 'stockCountsAudit', 'receipts', 'mappings', 'drugSettings', 'substockTransfers', 'adjustments', 'fiscalYears']
-        .some(k => parsed[k] !== undefined && parsed[k] !== null);
-      if (!hasAny) {
-        setBackupNotice({ type: 'error', message: `ไม่พบข้อมูลคลังยาในไฟล์ "${file.name}" — กรุณาเลือกไฟล์ full_snapshot_*.json` });
-        return;
-      }
-
-      const countItems = parsed.stockCounts && typeof parsed.stockCounts === 'object' ? Object.keys(parsed.stockCounts).length : 0;
-      const receiptCount = Array.isArray(parsed.receipts) ? parsed.receipts.length : 0;
-      const mapCount = Array.isArray(parsed.mappings) ? parsed.mappings.length : 0;
-      const drugSettingCount = parsed.drugSettings && typeof parsed.drugSettings === 'object' ? Object.keys(parsed.drugSettings).length : 0;
-      const substockCount = Array.isArray(parsed.substockTransfers) ? parsed.substockTransfers.length : 0;
-
-      const confirmed = window.confirm(
-        `ยืนยันนำเข้าข้อมูลจากไฟล์ "${file.name}" ใช่หรือไม่?\n\n` +
-        `ข้อมูลที่จะถูกนำเข้าสู่เครื่องนี้:\n` +
-        `• สต็อกยกมา: ${countItems.toLocaleString()} รายการ\n` +
-        `• ใบรับยา: ${receiptCount.toLocaleString()} ใบ\n` +
-        `• การผูกยา: ${mapCount.toLocaleString()} รายการ\n` +
-        `• ค่ายาเฉพาะ (แบ่งบรรจุ): ${drugSettingCount.toLocaleString()} รายการ\n` +
-        `• ประวัติเบิกคลังใน: ${substockCount.toLocaleString()} รายการ\n\n` +
-        `🛡️ ปลอดภัย: การเชื่อมต่อ JHCIS (config.json) และบัญชี 2FA ของเครื่องนี้จะไม่ถูกเขียนทับ และระบบจะสำรอง Snapshot ปัจจุบันเก็บไว้ให้อัตโนมัติก่อนนำเข้า`
-      );
-      if (!confirmed) return;
-
       setBackupActionLoading(true);
       setBackupNotice(null);
-      const res = await api.importBackupSnapshot(parsed, false);
-      if (res && res.success) {
-        setBackupNotice({
-          type: 'success',
-          message: res.message || `นำเข้าข้อมูลจาก "${file.name}" สำเร็จเรียบร้อย! สามารถเปิดดูในเมนูตรวจนับ/ใบรับยา/แดชบอร์ดได้ทันที`
-        });
-        await loadBackups();
+      const res = await api.previewRestoreBackup({ snapshot: parsed });
+      if (res?.success && res.data) {
+        setRestoreSource({ kind: 'snapshot', snapshot: parsed, label: file.name });
+        setRestorePreview(res.data);
       } else {
-        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถนำเข้าข้อมูลจากไฟล์ Snapshot ได้' });
+        setBackupNotice({ type: 'error', message: res?.message || `ไม่พบข้อมูลคลังยาที่รองรับในไฟล์ "${file.name}"` });
       }
     } catch (err) {
-      setBackupNotice({ type: 'error', message: err.message || 'เกิดข้อผิดพลาดในการนำเข้าไฟล์ Snapshot' });
+      setBackupNotice({ type: 'error', message: err.message || 'เกิดข้อผิดพลาดในการตรวจสอบไฟล์สำรอง' });
     } finally {
       setBackupActionLoading(false);
       if (e.target) e.target.value = '';
+    }
+  };
+
+  const handleConfirmRestore = async ({ mode, includeConfig }) => {
+    if (!restoreSource) return;
+    try {
+      setBackupActionLoading(true);
+      setBackupNotice(null);
+      const res = restoreSource.kind === 'snapshot'
+        ? await api.importBackupSnapshot(restoreSource.snapshot, includeConfig, mode)
+        : await api.restoreBackup(restoreSource.filename, { mode, includeConfig });
+      if (res && res.success) {
+        setBackupNotice({
+          type: 'success',
+          message: res.message || `กู้คืนข้อมูลจาก "${restoreSource.label}" สำเร็จเรียบร้อย!`
+        });
+        setRestorePreview(null);
+        setRestoreSource(null);
+        if (includeConfig) await loadSettings();
+        await loadBackups();
+      } else {
+        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถกู้คืนข้อมูลได้' });
+      }
+    } catch (err) {
+      setBackupNotice({ type: 'error', message: err.message || 'เกิดข้อผิดพลาดในการกู้คืนข้อมูล' });
+    } finally {
+      setBackupActionLoading(false);
     }
   };
 
@@ -967,27 +980,28 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
               type="button"
               onClick={() => {
                 if (user?.role !== 'admin') {
-                  setBackupNotice({ type: 'error', message: 'การนำเข้า Snapshot ต้องเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
+                  setBackupNotice({ type: 'error', message: 'การกู้คืนข้อมูลต้องเข้าสู่ระบบด้วยบัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
                   return;
                 }
                 snapshotInputRef.current?.click();
               }}
               disabled={backupActionLoading}
               className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
-              title="นำเข้าข้อมูลจากไฟล์ full_snapshot_*.json ที่ดาวน์โหลดจากเครื่องอื่น"
+              title="เลือกไฟล์สำรองข้อมูล (.json) เพื่อตรวจสอบและกู้คืนข้อมูล (เลือกทับซ้ำ/เฉพาะใหม่/ทับทั้งหมดได้)"
             >
               <Upload className="w-4 h-4 text-indigo-200" />
-              <span>นำเข้า Snapshot (.json)</span>
+              <span>กู้คืนข้อมูลจากไฟล์ (Restore)</span>
             </button>
 
             <button
               type="button"
-              onClick={handleCreateSnapshot}
+              onClick={() => setShowBackupModal(true)}
               disabled={backupActionLoading}
               className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
+              title="สำรองข้อมูลทั้งหมดพร้อมเลือกแหล่งที่เก็บไฟล์"
             >
               <Sparkles className="w-4 h-4 text-emerald-200" />
-              <span>{backupActionLoading ? 'กำลังดำเนินการ...' : 'สำรองข้อมูลทั้งหมดเดี๋ยวนี้ (Snapshot)'}</span>
+              <span>สำรองข้อมูลทั้งหมด (Backup)</span>
             </button>
           </div>
         </div>
@@ -1158,6 +1172,28 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
           </table>
         </div>
       </div>
+
+      <BackupExportModal
+        open={showBackupModal}
+        onClose={() => setShowBackupModal(false)}
+        user={user}
+        defaultBackupDir={backupData.backupDir}
+        onBackupComplete={handleBackupComplete}
+      />
+
+      <RestorePreviewModal
+        open={Boolean(restorePreview)}
+        onClose={() => {
+          if (!backupActionLoading) {
+            setRestorePreview(null);
+            setRestoreSource(null);
+          }
+        }}
+        preview={restorePreview}
+        source={restoreSource}
+        loading={backupActionLoading}
+        onConfirmRestore={handleConfirmRestore}
+      />
 
     </div>
   );

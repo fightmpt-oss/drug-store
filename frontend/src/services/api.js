@@ -564,10 +564,28 @@ export const api = {
     return request('/settings/backups');
   },
 
+  async getBackupSummary() {
+    return request('/settings/backups/summary');
+  },
+
   async createBackupSnapshot(reason = 'ผู้ใช้กดสำรองข้อมูลด่วน') {
     return request('/settings/backups/create', {
       method: 'POST',
       body: JSON.stringify({ reason })
+    });
+  },
+
+  async exportBackupSnapshot(payload = {}) {
+    return request('/settings/backups/export', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async previewRestoreBackup(payload = {}) {
+    return request('/settings/backups/preview-restore', {
+      method: 'POST',
+      body: JSON.stringify(payload)
     });
   },
 
@@ -576,17 +594,17 @@ export const api = {
     return `${BASE_URL}/settings/backups/download/${encodeURIComponent(filename)}${token ? `?token=${encodeURIComponent(token)}` : ''}`;
   },
 
-  async restoreBackup(filename) {
+  async restoreBackup(filename, options = {}) {
     return request('/settings/backups/restore', {
       method: 'POST',
-      body: JSON.stringify({ filename })
+      body: JSON.stringify({ filename, ...options })
     });
   },
 
-  async importBackupSnapshot(snapshot, includeConfig = false) {
+  async importBackupSnapshot(snapshot, includeConfig = false, mode = 'replace_all') {
     return request('/settings/backups/import-snapshot', {
       method: 'POST',
-      body: JSON.stringify({ snapshot, includeConfig })
+      body: JSON.stringify({ snapshot, includeConfig, mode })
     });
   },
 

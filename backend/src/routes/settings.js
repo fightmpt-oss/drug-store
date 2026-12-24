@@ -136,6 +136,16 @@ router.get('/backups', (req, res) => {
   }
 });
 
+// GET /api/settings/backups/summary — สรุปจำนวนข้อมูลทั้งหมดในระบบก่อนสำรองข้อมูล
+router.get('/backups/summary', (req, res) => {
+  try {
+    const summary = backupService.getLiveBackupSummary();
+    res.json({ success: true, data: summary });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
 // POST /api/settings/backups/create — สร้างภาพรวมสำรองข้อมูลทันที (Full Snapshot)
 router.post('/backups/create', (req, res) => {
   try {
@@ -144,7 +154,47 @@ router.post('/backups/create', (req, res) => {
     const result = backupService.createFullSnapshot(reason, actor);
     res.json({ success: true, message: 'สร้างไฟล์สำรองข้อมูลครบวงจรสำเร็จ', data: result });
   } catch (err) {
-    res.status(500).json({ success: false, message: err.message });
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/settings/backups/export — สร้าง Full Snapshot พร้อมส่งออกให้ผู้ใช้เลือกที่เก็บไฟล์หรือบันทึกไปยังโฟลเดอร์บน Server
+router.post('/backups/export', (req, res) => {
+  try {
+    const reason = req.body?.reason || 'สำรองข้อมูลครบวงจรโดยผู้ใช้';
+    const targetDir = req.body?.targetDir ? String(req.body.targetDir).trim() : '';
+    if (targetDir && req.user?.role !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        code: 'FORBIDDEN',
+        message: 'การระบุโฟลเดอร์ปลายทางบนเครื่อง Server ต้องใช้บัญชีผู้ดูแลระบบ (admin) เท่านั้น'
+      });
+    }
+    const actor = req.user?.username || 'user';
+    const result = backupService.createFullSnapshot(reason, actor, {
+      targetDir: targetDir || undefined,
+      returnSnapshot: true
+    });
+    res.json({
+      success: true,
+      message: result.customSavedPath
+        ? `สำรองข้อมูลทั้งหมดสำเร็จและบันทึกไว้ที่ ${result.customSavedPath}`
+        : 'สร้างไฟล์สำรองข้อมูลครบวงจรสำเร็จ',
+      data: result
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/settings/backups/preview-restore — ตรวจสอบเปรียบเทียบข้อมูลเดิมกับไฟล์สำรองก่อนกู้คืน (Admin only)
+router.post('/backups/preview-restore', requireAdmin, (req, res) => {
+  try {
+    const { snapshot, filename } = req.body || {};
+    const preview = backupService.previewRestoreSnapshot({ snapshot, filename });
+    res.json({ success: true, data: preview });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
   }
 });
 
@@ -165,9 +215,12 @@ router.get('/backups/download/:filename', requireAdmin, (req, res) => {
 // POST /api/settings/backups/restore — กู้คืนข้อมูลจากไฟล์สำรอง (Admin only)
 router.post('/backups/restore', requireAdmin, (req, res) => {
   try {
-    const { filename } = req.body;
+    const { filename, mode, includeConfig } = req.body || {};
     if (!filename) return res.status(400).json({ success: false, message: 'กรุณาระบุชื่อไฟล์สำรองที่ต้องการกู้คืน' });
-    const result = backupService.restoreFromBackup(filename, req.user?.username);
+    const result = backupService.restoreFromBackup(filename, req.user?.username, {
+      mode: mode || 'replace_all',
+      includeConfig: Boolean(includeConfig)
+    });
     res.json({ success: true, ...result });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
@@ -177,13 +230,14 @@ router.post('/backups/restore', requireAdmin, (req, res) => {
 // POST /api/settings/backups/import-snapshot — นำเข้าข้อมูลจากไฟล์ Full Snapshot (.json) ผ่านหน้าเว็บ (Admin only)
 router.post('/backups/import-snapshot', requireAdmin, (req, res) => {
   try {
-    const { snapshot, includeConfig } = req.body || {};
+    const { snapshot, includeConfig, mode } = req.body || {};
     if (!snapshot || typeof snapshot !== 'object') {
       return res.status(400).json({ success: false, message: 'กรุณาเลือกไฟล์ Snapshot (.json) ที่ถูกต้อง' });
     }
     const result = backupService.restoreFromSnapshotObject(snapshot, {
       actor: req.user?.username || 'admin',
-      includeConfig: Boolean(includeConfig)
+      includeConfig: Boolean(includeConfig),
+      mode: mode || 'replace_all'
     });
     res.json({ success: true, ...result });
   } catch (err) {

@@ -956,6 +956,93 @@ async function run() {
     `up1=${cupUpData?.data?.type}, fileType1=${cupFileEntry1?.type}, auditTotal=${cupAuditData?.summary?.total}, fileType2=${cupFileEntry2?.type}, metaHidden=${metaHidden}`
   );
 
+  // ---------- 16g. BACKUP EXPORT & SMART RESTORE 3 MODES (new_only / merge_overwrite / replace_all) ----------
+  const bkSummaryRes = await api('GET', '/api/settings/backups/summary', null, TOKEN);
+  const customBkDir = path.join(DATA_DIR, 'custom_backup_dir');
+  const bkExportRes = await api('POST', '/api/settings/backups/export', {
+    reason: 'test-export',
+    targetDir: customBkDir
+  }, TOKEN);
+  const exportedPath = bkExportRes.data?.data?.customSavedPath;
+  const exportedFileExists = Boolean(exportedPath && fs.existsSync(exportedPath));
+  const exportedSnap = bkExportRes.data?.data?.snapshot || {};
+
+  // Ensure an extra existing-only record '0097' exists alongside '0099' (777)
+  await api('POST', '/api/stock/initial-count', {
+    drugcode: '0097',
+    drugname: 'Keep Only Existing Drug',
+    countDate: '2026-10-01',
+    lots: [{ lotno: 'L-KEEP', dateexpire: '2028-01-01', amount: 111, costprice: 1 }]
+  }, TOKEN);
+
+  const controlledSnapshot = {
+    schemaVersion: 2,
+    createdAt: '2026-12-24T10:00:00.000Z',
+    reason: 'test-3-mode-restore',
+    stockCounts: {
+      '0099': {
+        drugcode: '0099',
+        drugname: 'Snapshot Updated Drug',
+        lots: [{ lotno: 'UPD-1', dateexpire: '2028-05-01', amount: 888, costprice: 2 }],
+        totalAmount: 888,
+        countDate: '2026-12-01',
+        countedBy: 'tester'
+      },
+      '0098': {
+        drugcode: '0098',
+        drugname: 'Snapshot Brand New Drug',
+        lots: [{ lotno: 'NEW-1', dateexpire: '2028-06-01', amount: 333, costprice: 3 }],
+        totalAmount: 333,
+        countDate: '2026-12-01',
+        countedBy: 'tester'
+      }
+    }
+  };
+
+  const prevRes = await api('POST', '/api/settings/backups/preview-restore', { snapshot: controlledSnapshot }, TOKEN);
+  const prevData = prevRes.data?.data || {};
+  const scSec = (prevData.sections || []).find(s => s.key === 'stockCounts') || {};
+
+  // Mode 1: new_only -> keep 0099=777, keep 0097=111, add 0098=333
+  const rNewOnly = await api('POST', '/api/settings/backups/import-snapshot', { snapshot: controlledSnapshot, mode: 'new_only' }, TOKEN);
+  const icNewOnly = (await api('GET', '/api/stock/initial-count', null, TOKEN)).data?.data?.countsMap || {};
+
+  // Mode 2: merge_overwrite -> overwrite 0099=888, keep 0097=111, keep/add 0098=333
+  const rMerge = await api('POST', '/api/settings/backups/import-snapshot', { snapshot: controlledSnapshot, mode: 'merge_overwrite' }, TOKEN);
+  const icMerge = (await api('GET', '/api/stock/initial-count', null, TOKEN)).data?.data?.countsMap || {};
+
+  // Mode 3: replace_all -> replace entire stockCounts with only 0099=888 and 0098=333
+  const rReplace = await api('POST', '/api/settings/backups/import-snapshot', { snapshot: controlledSnapshot, mode: 'replace_all' }, TOKEN);
+  const icReplace = (await api('GET', '/api/stock/initial-count', null, TOKEN)).data?.data?.countsMap || {};
+
+  log('BACKUP EXPORT & SMART RESTORE (3 MODES): เลือกปลายทางสำรอง + ตรวจสอบซ้ำก่อนกู้คืน + new_only / merge_overwrite / replace_all',
+    bkSummaryRes.status === 200 &&
+    typeof bkSummaryRes.data?.data?.counts?.stockCounts === 'number' &&
+    bkExportRes.status === 200 &&
+    exportedFileExists &&
+    Boolean(exportedSnap.stockCounts && exportedSnap.receipts && exportedSnap.safetySettings && exportedSnap.drugCatalogues) &&
+    prevRes.status === 200 &&
+    prevData.hasExistingData === true &&
+    prevData.hasConflicts === true &&
+    scSec.conflicts === 1 &&
+    scSec.newItems === 1 &&
+    scSec.existingOnly >= 1 &&
+    rNewOnly.status === 200 &&
+    icNewOnly['0099']?.totalAmount === 777 &&
+    icNewOnly['0098']?.totalAmount === 333 &&
+    icNewOnly['0097']?.totalAmount === 111 &&
+    rMerge.status === 200 &&
+    icMerge['0099']?.totalAmount === 888 &&
+    icMerge['0098']?.totalAmount === 333 &&
+    icMerge['0097']?.totalAmount === 111 &&
+    Object.keys(icMerge).length >= 3 &&
+    rReplace.status === 200 &&
+    Object.keys(icReplace).length === 2 &&
+    icReplace['0099']?.totalAmount === 888 &&
+    icReplace['0098']?.totalAmount === 333,
+    `exportExists=${exportedFileExists}, prev=(c=${scSec.conflicts},n=${scSec.newItems},eo=${scSec.existingOnly}), newOnly0099=${icNewOnly['0099']?.totalAmount}, merge0099=${icMerge['0099']?.totalAmount}, replaceLen=${Object.keys(icReplace).length}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });
