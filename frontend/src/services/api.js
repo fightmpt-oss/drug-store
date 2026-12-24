@@ -568,6 +568,13 @@ export const api = {
     return request('/settings/backups/summary');
   },
 
+  async setBackupDirectory(backupDir, copyExisting = false) {
+    return request('/settings/backups/directory', {
+      method: 'POST',
+      body: JSON.stringify({ backupDir, copyExisting })
+    });
+  },
+
   async createBackupSnapshot(reason = 'ผู้ใช้กดสำรองข้อมูลด่วน') {
     return request('/settings/backups/create', {
       method: 'POST',
@@ -601,10 +608,10 @@ export const api = {
     });
   },
 
-  async importBackupSnapshot(snapshot, includeConfig = false, mode = 'replace_all') {
+  async importBackupSnapshot(snapshot, includeConfig = false, mode = 'replace_all', sourceFilename = '') {
     return request('/settings/backups/import-snapshot', {
       method: 'POST',
-      body: JSON.stringify({ snapshot, includeConfig, mode })
+      body: JSON.stringify({ snapshot, includeConfig, mode, sourceFilename })
     });
   },
 

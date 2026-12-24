@@ -53,12 +53,15 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   const [saveResult, setSaveResult] = useState(null);
 
   // State สำหรับระบบสำรองข้อมูล (Auto-Backup)
-  const [backupData, setBackupData] = useState({ backupDir: '', totalFiles: 0, files: [] });
+  const [backupData, setBackupData] = useState({ backupDir: '', defaultBackupDir: '', isCustomBackupDir: false, totalFiles: 0, files: [] });
   const [backupLoading, setBackupLoading] = useState(false);
   const [backupActionLoading, setBackupActionLoading] = useState(false);
   const [backupFilter, setBackupFilter] = useState('all');
   const [backupNotice, setBackupNotice] = useState(null);
   const [showBackupModal, setShowBackupModal] = useState(false);
+  const [showEditBackupDir, setShowEditBackupDir] = useState(false);
+  const [editBackupDirValue, setEditBackupDirValue] = useState('');
+  const [copyExistingBackups, setCopyExistingBackups] = useState(true);
   const [restorePreview, setRestorePreview] = useState(null);
   const [restoreSource, setRestoreSource] = useState(null); // { kind: 'file' | 'snapshot', filename?, snapshot?, label }
   const snapshotInputRef = useRef(null);
@@ -196,6 +199,8 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
       if (res && res.success) {
         setBackupData({
           backupDir: res.backupDir || '',
+          defaultBackupDir: res.defaultBackupDir || '',
+          isCustomBackupDir: Boolean(res.isCustomBackupDir),
           totalFiles: res.totalFiles || 0,
           files: res.files || []
         });
@@ -210,6 +215,29 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   const handleBackupComplete = async (notice) => {
     setBackupNotice(notice);
     await loadBackups();
+  };
+
+  const handleSaveBackupDirectory = async (dirToSave) => {
+    if (user?.role !== 'admin') {
+      setBackupNotice({ type: 'error', message: 'การเปลี่ยนโฟลเดอร์สำรองข้อมูลหลักต้องใช้บัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
+      return;
+    }
+    try {
+      setBackupActionLoading(true);
+      setBackupNotice(null);
+      const res = await api.setBackupDirectory(dirToSave, copyExistingBackups);
+      if (res && res.success) {
+        setBackupNotice({ type: 'success', message: res.message || 'อัปเดตโฟลเดอร์สำรองข้อมูลหลักเรียบร้อยแล้ว' });
+        setShowEditBackupDir(false);
+        await loadBackups();
+      } else {
+        setBackupNotice({ type: 'error', message: res?.message || 'ไม่สามารถเปลี่ยนโฟลเดอร์สำรองข้อมูลได้' });
+      }
+    } catch (e) {
+      setBackupNotice({ type: 'error', message: e.message || 'เกิดข้อผิดพลาดในการเปลี่ยนโฟลเดอร์สำรองข้อมูล' });
+    } finally {
+      setBackupActionLoading(false);
+    }
   };
 
   const handleRestore = async (file) => {
@@ -271,14 +299,14 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
         return;
       }
 
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        setBackupNotice({ type: 'error', message: `โครงสร้างไฟล์ "${file.name}" ไม่ถูกต้อง (ต้องเป็น Full Snapshot JSON)` });
+      if (!parsed || typeof parsed !== 'object') {
+        setBackupNotice({ type: 'error', message: `โครงสร้างไฟล์ "${file.name}" ไม่ถูกต้อง (ต้องเป็น JSON Backup)` });
         return;
       }
 
       setBackupActionLoading(true);
       setBackupNotice(null);
-      const res = await api.previewRestoreBackup({ snapshot: parsed });
+      const res = await api.previewRestoreBackup({ snapshot: parsed, sourceFilename: file.name });
       if (res?.success && res.data) {
         setRestoreSource({ kind: 'snapshot', snapshot: parsed, label: file.name });
         setRestorePreview(res.data);
@@ -299,7 +327,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
       setBackupActionLoading(true);
       setBackupNotice(null);
       const res = restoreSource.kind === 'snapshot'
-        ? await api.importBackupSnapshot(restoreSource.snapshot, includeConfig, mode)
+        ? await api.importBackupSnapshot(restoreSource.snapshot, includeConfig, mode, restoreSource.label)
         : await api.restoreBackup(restoreSource.filename, { mode, includeConfig });
       if (res && res.success) {
         setBackupNotice({
@@ -359,6 +387,10 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
         return <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">ค่ายาเฉพาะ (Settings)</span>;
       case 'receipts':
         return <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-teal-100 text-teal-800 border border-teal-200">ใบรับยา (Receipts)</span>;
+      case 'substock_transfers':
+        return <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-100 text-cyan-800 border border-cyan-200">เบิกคลังใน (QR)</span>;
+      case 'fiscal_years':
+        return <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-violet-100 text-violet-800 border border-violet-200">ปีงบประมาณ</span>;
       case 'catalogue':
         return <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-200">Drug Catalogue</span>;
       default:
@@ -1007,20 +1039,88 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
         </div>
 
         {/* Directory & Status Info Banner */}
-        <div className="bg-slate-50 px-5 py-3 border-b border-slate-100 flex flex-wrap items-center justify-between text-xs gap-3">
-          <div className="flex items-center space-x-2 text-slate-600">
-            <HardDrive className="w-4 h-4 text-slate-400 shrink-0" />
-            <span>ตำแหน่งโฟลเดอร์สำรองข้อมูล:</span>
-            <span className="font-mono text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-200 select-all font-semibold">
-              {backupData.backupDir || 'C:\\Drug Store\\backup'}
-            </span>
+        <div className="bg-slate-50 px-5 py-3 border-b border-slate-100 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2 text-slate-600">
+              <HardDrive className="w-4 h-4 text-slate-400 shrink-0" />
+              <span>ตำแหน่งโฟลเดอร์สำรองข้อมูลหลัก:</span>
+              <span className="font-mono text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-200 select-all font-semibold">
+                {backupData.backupDir || 'C:\\Drug Store\\backup'}
+              </span>
+              {backupData.isCustomBackupDir && (
+                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800 border border-indigo-200">
+                  กำหนดเอง
+                </span>
+              )}
+              {user?.role === 'admin' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditBackupDirValue(backupData.backupDir || '');
+                    setCopyExistingBackups(true);
+                    setShowEditBackupDir(v => !v);
+                  }}
+                  className="px-2.5 py-0.5 rounded-lg bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 font-semibold transition-colors"
+                >
+                  {showEditBackupDir ? 'ซ่อน' : 'เปลี่ยนโฟลเดอร์'}
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center space-x-3 text-slate-500">
+              <span>จำนวนไฟล์สำรอง: <b className="text-slate-800">{backupData.totalFiles || backupData.files.length}</b> ไฟล์</span>
+              <span>•</span>
+              <span className="text-emerald-700 font-medium">หมุนเวียนตัดไฟล์เก่าอัตโนมัติ (ปลอดภัย ไม่กินพื้นที่ดิสก์)</span>
+            </div>
           </div>
 
-          <div className="flex items-center space-x-3 text-slate-500">
-            <span>จำนวนไฟล์สำรอง: <b className="text-slate-800">{backupData.totalFiles || backupData.files.length}</b> ไฟล์</span>
-            <span>•</span>
-            <span className="text-emerald-700 font-medium">หมุนเวียนตัดไฟล์เก่าอัตโนมัติ (ปลอดภัย ไม่กินพื้นที่ดิสก์)</span>
-          </div>
+          {showEditBackupDir && user?.role === 'admin' && (
+            <div className="bg-white border border-indigo-200 rounded-xl p-3 flex flex-col sm:flex-row sm:items-center gap-2.5">
+              <input
+                type="text"
+                value={editBackupDirValue}
+                onChange={(e) => setEditBackupDirValue(e.target.value)}
+                placeholder="เช่น D:\Backup_DrugStore"
+                className="flex-1 px-3 py-1.5 border border-slate-300 rounded-lg font-mono text-[11px] text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-hidden"
+              />
+              <label className="flex items-center gap-1.5 text-[11px] text-slate-700 whitespace-nowrap cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={copyExistingBackups}
+                  onChange={(e) => setCopyExistingBackups(e.target.checked)}
+                  className="rounded border-slate-300 text-indigo-600"
+                />
+                คัดลอกไฟล์เดิมมาด้วย
+              </label>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setEditBackupDirValue('D:\\Backup_DrugStore')}
+                  className="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold whitespace-nowrap"
+                >
+                  D:\Backup_DrugStore
+                </button>
+                {backupData.isCustomBackupDir && (
+                  <button
+                    type="button"
+                    onClick={() => handleSaveBackupDirectory('')}
+                    disabled={backupActionLoading}
+                    className="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-semibold whitespace-nowrap"
+                  >
+                    กลับค่าเริ่มต้น
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => handleSaveBackupDirectory(editBackupDirValue)}
+                  disabled={backupActionLoading || !editBackupDirValue.trim()}
+                  className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-60 text-white font-bold whitespace-nowrap"
+                >
+                  บันทึกตำแหน่งใหม่
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Notice Message */}
@@ -1058,6 +1158,8 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
             { id: 'stock_counts', label: 'ตรวจนับสต็อก (Counts)' },
             { id: 'drug_settings', label: 'ค่ายาเฉพาะ (Settings)' },
             { id: 'receipts', label: 'ใบรับยา (Receipts)' },
+            { id: 'substock_transfers', label: 'เบิกคลังใน (QR)' },
+            { id: 'fiscal_years', label: 'ปีงบประมาณ' },
             { id: 'catalogue', label: 'Drug Catalogue' }
           ].map(f => {
             const count = f.id === 'all'

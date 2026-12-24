@@ -1043,6 +1043,84 @@ async function run() {
     `exportExists=${exportedFileExists}, prev=(c=${scSec.conflicts},n=${scSec.newItems},eo=${scSec.existingOnly}), newOnly0099=${icNewOnly['0099']?.totalAmount}, merge0099=${icMerge['0099']?.totalAmount}, replaceLen=${Object.keys(icReplace).length}`
   );
 
+  // ---------- 16h. CUSTOM BACKUP DIR & SEPARATED FOLDER EXPORT / SINGLE-FILE RESTORE ----------
+  const driveDBackupDir = path.join(DATA_DIR, 'drive_d_backup');
+  const setDirRes = await api('POST', '/api/settings/backups/directory', {
+    backupDir: driveDBackupDir,
+    copyExisting: true
+  }, TOKEN);
+  const listAfterSetDir = await api('GET', '/api/settings/backups', null, TOKEN);
+
+  const sepExportRes = await api('POST', '/api/settings/backups/export', {
+    reason: 'test-separated',
+    targetDir: driveDBackupDir,
+    format: 'separated',
+    setAsDefault: true
+  }, TOKEN);
+  const bundleDir = sepExportRes.data?.data?.bundleFolderPath;
+  const requiredBundleFiles = [
+    'full_snapshot.json',
+    'stock_counts.json',
+    'receipts.json',
+    'mappings.json',
+    'safety_settings.json',
+    'README.txt',
+    path.join('drugcatalogue', '_catalogue_meta.json')
+  ];
+  const allBundleFilesExist = Boolean(
+    bundleDir && requiredBundleFiles.every(rel => fs.existsSync(path.join(bundleDir, rel)))
+  );
+
+  // Test restoring a single separated file (stock_counts.json raw object + sourceFilename)
+  const singleStockCounts = {
+    '0099': {
+      drugcode: '0099',
+      drugname: 'Should Not Overwrite',
+      lots: [{ lotno: 'NO-OVR', dateexpire: '2029-01-01', amount: 999, costprice: 1 }],
+      totalAmount: 999,
+      countDate: '2026-12-20',
+      countedBy: 'tester'
+    },
+    '0096': {
+      drugcode: '0096',
+      drugname: 'Single File New Item',
+      lots: [{ lotno: 'SF-1', dateexpire: '2029-01-01', amount: 222, costprice: 1 }],
+      totalAmount: 222,
+      countDate: '2026-12-20',
+      countedBy: 'tester'
+    }
+  };
+  const sfPreviewRes = await api('POST', '/api/settings/backups/preview-restore', {
+    snapshot: singleStockCounts,
+    sourceFilename: 'stock_counts.json'
+  }, TOKEN);
+  const sfRestoreRes = await api('POST', '/api/settings/backups/import-snapshot', {
+    snapshot: singleStockCounts,
+    mode: 'new_only',
+    sourceFilename: 'stock_counts.json'
+  }, TOKEN);
+  const icAfterSingle = (await api('GET', '/api/stock/initial-count', null, TOKEN)).data?.data?.countsMap || {};
+
+  // Reset default backup dir back to empty (default)
+  const resetDirRes = await api('POST', '/api/settings/backups/directory', { backupDir: '' }, TOKEN);
+  const listAfterResetDir = await api('GET', '/api/settings/backups', null, TOKEN);
+
+  log('CUSTOM BACKUP DIR & SEPARATED EXPORT: เปลี่ยนโฟลเดอร์สำรองหลัก + แยกไฟล์ครบหมวด + กู้คืนไฟล์เดี่ยว stock_counts.json + รีเซ็ตค่าเริ่มต้น',
+    setDirRes.status === 200 &&
+    listAfterSetDir.data?.backupDir === driveDBackupDir &&
+    listAfterSetDir.data?.isCustomBackupDir === true &&
+    sepExportRes.status === 200 &&
+    allBundleFilesExist &&
+    sfPreviewRes.status === 200 &&
+    sfPreviewRes.data?.data?.hasConflicts === true &&
+    sfRestoreRes.status === 200 &&
+    icAfterSingle['0099']?.totalAmount === 888 &&
+    icAfterSingle['0096']?.totalAmount === 222 &&
+    resetDirRes.status === 200 &&
+    listAfterResetDir.data?.isCustomBackupDir === false,
+    `customDir=${listAfterSetDir.data?.isCustomBackupDir}, bundleOk=${allBundleFilesExist}, sfNew=${icAfterSingle['0096']?.totalAmount}, sfKept0099=${icAfterSingle['0099']?.totalAmount}, resetCustom=${listAfterResetDir.data?.isCustomBackupDir}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

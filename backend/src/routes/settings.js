@@ -146,6 +146,20 @@ router.get('/backups/summary', (req, res) => {
   }
 });
 
+// POST /api/settings/backups/directory — ตั้งค่าเปลี่ยนโฟลเดอร์สำรองข้อมูลหลักถาวร (Admin only)
+router.post('/backups/directory', requireAdmin, (req, res) => {
+  try {
+    const { backupDir, copyExisting } = req.body || {};
+    const result = backupService.setBackupDirectory(backupDir, {
+      copyExisting: Boolean(copyExisting),
+      actor: req.user?.username || 'admin'
+    });
+    res.json({ success: true, ...result });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
 // POST /api/settings/backups/create — สร้างภาพรวมสำรองข้อมูลทันที (Full Snapshot)
 router.post('/backups/create', (req, res) => {
   try {
@@ -158,28 +172,34 @@ router.post('/backups/create', (req, res) => {
   }
 });
 
-// POST /api/settings/backups/export — สร้าง Full Snapshot พร้อมส่งออกให้ผู้ใช้เลือกที่เก็บไฟล์หรือบันทึกไปยังโฟลเดอร์บน Server
+// POST /api/settings/backups/export — สร้าง Full Snapshot (ไฟล์รวม หรือโฟลเดอร์แยกหมวด) พร้อมตัวเลือกตั้งเป็นโฟลเดอร์หลัก
 router.post('/backups/export', (req, res) => {
   try {
     const reason = req.body?.reason || 'สำรองข้อมูลครบวงจรโดยผู้ใช้';
     const targetDir = req.body?.targetDir ? String(req.body.targetDir).trim() : '';
-    if (targetDir && req.user?.role !== 'admin') {
+    const format = req.body?.format === 'separated' ? 'separated' : 'single';
+    const setAsDefault = Boolean(req.body?.setAsDefault);
+    if ((targetDir || setAsDefault) && req.user?.role !== 'admin') {
       return res.status(403).json({
         success: false,
         code: 'FORBIDDEN',
-        message: 'การระบุโฟลเดอร์ปลายทางบนเครื่อง Server ต้องใช้บัญชีผู้ดูแลระบบ (admin) เท่านั้น'
+        message: 'การระบุโฟลเดอร์ปลายทางหรือเปลี่ยนโฟลเดอร์หลักบนเครื่อง Server ต้องใช้บัญชีผู้ดูแลระบบ (admin) เท่านั้น'
       });
     }
     const actor = req.user?.username || 'user';
     const result = backupService.createFullSnapshot(reason, actor, {
       targetDir: targetDir || undefined,
+      format,
+      setAsDefault,
       returnSnapshot: true
     });
     res.json({
       success: true,
-      message: result.customSavedPath
-        ? `สำรองข้อมูลทั้งหมดสำเร็จและบันทึกไว้ที่ ${result.customSavedPath}`
-        : 'สร้างไฟล์สำรองข้อมูลครบวงจรสำเร็จ',
+      message: result.bundleFolderPath
+        ? `สำรองข้อมูลแบบแยกไฟล์สำเร็จ (${result.separatedFileCount} ไฟล์) ที่ ${result.bundleFolderPath}`
+        : (result.customSavedPath
+            ? `สำรองข้อมูลทั้งหมดสำเร็จและบันทึกไว้ที่ ${result.customSavedPath}`
+            : 'สร้างไฟล์สำรองข้อมูลครบวงจรสำเร็จ'),
       data: result
     });
   } catch (err) {
@@ -190,8 +210,8 @@ router.post('/backups/export', (req, res) => {
 // POST /api/settings/backups/preview-restore — ตรวจสอบเปรียบเทียบข้อมูลเดิมกับไฟล์สำรองก่อนกู้คืน (Admin only)
 router.post('/backups/preview-restore', requireAdmin, (req, res) => {
   try {
-    const { snapshot, filename } = req.body || {};
-    const preview = backupService.previewRestoreSnapshot({ snapshot, filename });
+    const { snapshot, filename, sourceFilename } = req.body || {};
+    const preview = backupService.previewRestoreSnapshot({ snapshot, filename, sourceFilename });
     res.json({ success: true, data: preview });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
@@ -202,7 +222,7 @@ router.post('/backups/preview-restore', requireAdmin, (req, res) => {
 router.get('/backups/download/:filename', requireAdmin, (req, res) => {
   try {
     const filename = path.basename(req.params.filename);
-    const filePath = path.join(backupService.BACKUP_DIR, filename);
+    const filePath = path.join(backupService.getBackupDir(), filename);
     if (!fs.existsSync(filePath)) {
       return res.status(404).json({ success: false, message: 'ไม่พบไฟล์สำรองข้อมูลที่ระบุ' });
     }
@@ -227,17 +247,18 @@ router.post('/backups/restore', requireAdmin, (req, res) => {
   }
 });
 
-// POST /api/settings/backups/import-snapshot — นำเข้าข้อมูลจากไฟล์ Full Snapshot (.json) ผ่านหน้าเว็บ (Admin only)
+// POST /api/settings/backups/import-snapshot — นำเข้าข้อมูลจากไฟล์ Full Snapshot หรือไฟล์แยกหมวด (.json) (Admin only)
 router.post('/backups/import-snapshot', requireAdmin, (req, res) => {
   try {
-    const { snapshot, includeConfig, mode } = req.body || {};
-    if (!snapshot || typeof snapshot !== 'object') {
-      return res.status(400).json({ success: false, message: 'กรุณาเลือกไฟล์ Snapshot (.json) ที่ถูกต้อง' });
+    const { snapshot, includeConfig, mode, sourceFilename } = req.body || {};
+    if (snapshot === undefined || snapshot === null || typeof snapshot !== 'object') {
+      return res.status(400).json({ success: false, message: 'กรุณาเลือกไฟล์สำรองข้อมูล (.json) ที่ถูกต้อง' });
     }
     const result = backupService.restoreFromSnapshotObject(snapshot, {
       actor: req.user?.username || 'admin',
       includeConfig: Boolean(includeConfig),
-      mode: mode || 'replace_all'
+      mode: mode || 'replace_all',
+      sourceFilename: String(sourceFilename || '')
     });
     res.json({ success: true, ...result });
   } catch (err) {

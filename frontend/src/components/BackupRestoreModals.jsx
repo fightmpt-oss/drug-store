@@ -3,6 +3,8 @@ import {
   X,
   HardDrive,
   FolderOpen,
+  FolderTree,
+  FileJson,
   Download,
   Server,
   CheckCircle2,
@@ -38,10 +40,9 @@ function formatBytes(bytes) {
   return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
-function buildSuggestedBackupName() {
-  const d = new Date();
+function getTimestampCompact(d = new Date()) {
   const pad = (n) => String(n).padStart(2, '0');
-  return `full_snapshot_${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`;
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}_${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}`;
 }
 
 function formatThaiDateTime(isoStr) {
@@ -60,24 +61,92 @@ function formatThaiDateTime(isoStr) {
   }
 }
 
+async function writeTextToDir(dirHandle, filename, text) {
+  const fileHandle = await dirHandle.getFileHandle(filename, { create: true });
+  const writable = await fileHandle.createWritable();
+  await writable.write(new Blob([text], { type: 'text/plain;charset=utf-8' }));
+  await writable.close();
+}
+
+function buildClientSeparatedBundle(snapshot) {
+  const entries = [
+    { name: 'full_snapshot.json', content: JSON.stringify(snapshot, null, 2) },
+    { name: 'stock_counts.json', content: JSON.stringify(snapshot.stockCounts || {}, null, 2) },
+    { name: 'stock_counts_audit.json', content: JSON.stringify(snapshot.stockCountsAudit || [], null, 2) },
+    { name: 'receipts.json', content: JSON.stringify(snapshot.receipts || [], null, 2) },
+    { name: 'substock_transfers.json', content: JSON.stringify(snapshot.substockTransfers || [], null, 2) },
+    { name: 'adjustments.json', content: JSON.stringify(snapshot.adjustments || [], null, 2) },
+    { name: 'mappings.json', content: JSON.stringify(snapshot.mappings || [], null, 2) },
+    { name: 'drug_settings.json', content: JSON.stringify(snapshot.drugSettings || {}, null, 2) },
+    { name: 'fiscal_years.json', content: JSON.stringify(snapshot.fiscalYears || { activeFy: null, years: {} }, null, 2) },
+    { name: 'safety_settings.json', content: JSON.stringify(snapshot.safetySettings || {}, null, 2) },
+    { name: 'config.json', content: JSON.stringify(snapshot.config || {}, null, 2) },
+    {
+      name: 'README.txt',
+      content: [
+        '========================================================================',
+        ' ชุดไฟล์สำรองข้อมูลแบบแยกหมวด (JHCIS Drug Store Separated Backup)',
+        '========================================================================',
+        `เวลาที่สำรอง: ${snapshot.createdAt || ''}`,
+        `หมายเหตุ: ${snapshot.reason || ''}`,
+        `ผู้สำรอง: ${snapshot.actor || ''}`,
+        '',
+        'ไฟล์ภายในโฟลเดอร์นี้:',
+        '  - full_snapshot.json       : ไฟล์รวมทุกหมวด (ใช้ Restore ครั้งเดียวได้ครบทั้งหมด)',
+        '  - stock_counts.json        : สต็อกยกมา / ผลตรวจนับ',
+        '  - stock_counts_audit.json  : ประวัติการตรวจนับ',
+        '  - receipts.json            : ใบรับยาจาก รพ.แม่ข่าย',
+        '  - substock_transfers.json  : ประวัติเบิกยาคลังใน (QR)',
+        '  - adjustments.json         : รายการปรับปรุง / ตัดจำหน่าย',
+        '  - mappings.json            : การจับคู่ยา (Excel <-> JHCIS)',
+        '  - drug_settings.json       : ตั้งค่ายาเฉพาะ / ขวดใช้ร่วม / BUD',
+        '  - fiscal_years.json        : ข้อมูลปีงบประมาณและยอดยกมาแต่ละปี',
+        '  - safety_settings.json     : ตั้งค่าเฝ้าระวังยา (Triple Whammy / คู่ยา)',
+        '  - config.json              : ข้อมูลหน่วยบริการ (ซ่อนรหัสผ่าน DB แล้ว)',
+        '  - drugcatalogue/           : ไฟล์ Drug Catalogue และ _catalogue_meta.json',
+        '',
+        'วิธีกู้คืน (Restore):',
+        '  เปิดหน้า ตั้งค่า JHCIS -> กดปุ่ม "กู้คืนข้อมูลจากไฟล์ (Restore)"',
+        '  แล้วเลือก full_snapshot.json (ทั้งระบบ) หรือเลือกเฉพาะไฟล์หมวดที่ต้องการได้เลย'
+      ].join('\r\n')
+    }
+  ];
+
+  const catMeta = snapshot.drugCatalogues?.meta || {};
+  const catFiles = snapshot.drugCatalogues?.files || {};
+  const catEntries = [{ name: '_catalogue_meta.json', content: JSON.stringify(catMeta, null, 2) }];
+  Object.keys(catFiles).forEach(fname => {
+    const safeName = String(fname).split(/[\\/]/).pop();
+    if (!safeName || safeName.startsWith('.') || safeName.startsWith('_catalogue_meta')) return;
+    catEntries.push({ name: safeName, content: JSON.stringify(catFiles[fname], null, 2) });
+  });
+
+  return { entries, catEntries };
+}
+
 export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBackupComplete }) {
   const [summary, setSummary] = useState(null);
   const [loadingSummary, setLoadingSummary] = useState(false);
   const [reason, setReason] = useState('สำรองข้อมูลครบวงจรโดยผู้ใช้');
-  const [destMode, setDestMode] = useState('save_as'); // 'save_as' | 'server_dir'
+  const [format, setFormat] = useState('separated'); // 'separated' | 'single'
+  const [destMode, setDestMode] = useState('server_dir'); // 'save_as' | 'server_dir'
   const [targetDir, setTargetDir] = useState(defaultBackupDir || '');
+  const [setAsDefault, setSetAsDefault] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState(null);
 
   const supportsFilePicker = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
+  const supportsDirPicker = typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function';
   const isAdmin = user?.role === 'admin';
 
   useEffect(() => {
     if (!open) return;
     setError(null);
     setReason('สำรองข้อมูลครบวงจรโดยผู้ใช้');
-    setDestMode('save_as');
+    setFormat('separated');
+    setDestMode(user?.role === 'admin' ? 'server_dir' : 'save_as');
     setTargetDir(defaultBackupDir || '');
+    setSetAsDefault(true);
     let active = true;
     (async () => {
       try {
@@ -96,9 +165,21 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
       }
     })();
     return () => { active = false; };
-  }, [open, defaultBackupDir]);
+  }, [open, defaultBackupDir, user?.role]);
 
   if (!open) return null;
+
+  const triggerBrowserDownload = (filename, jsonStr) => {
+    const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
 
   const handleConfirmBackup = async () => {
     setError(null);
@@ -115,11 +196,19 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
       }
       try {
         setSaving(true);
-        const res = await api.exportBackupSnapshot({ reason: cleanReason, targetDir: targetDir.trim() });
+        const res = await api.exportBackupSnapshot({
+          reason: cleanReason,
+          targetDir: targetDir.trim(),
+          format,
+          setAsDefault
+        });
         if (res?.success && res.data) {
+          const defaultNote = setAsDefault ? ` (ตั้ง "${res.data.backupDir}" เป็นโฟลเดอร์สำรองข้อมูลหลักแล้ว)` : '';
           onBackupComplete?.({
             type: 'success',
-            message: `สำรองข้อมูลทั้งหมดสำเร็จ (${formatBytes(res.data.sizeBytes)}) บันทึกที่: ${res.data.customSavedPath || res.data.path}`
+            message: res.data.bundleFolderPath
+              ? `สำรองข้อมูลแบบแยกไฟล์สำเร็จ ${res.data.separatedFileCount} ไฟล์ ที่ "${res.data.bundleFolderPath}"${defaultNote}`
+              : `สำรองข้อมูลสำเร็จ (${formatBytes(res.data.sizeBytes)}) บันทึกที่ "${res.data.customSavedPath || res.data.path}"${defaultNote}`
           });
           onClose();
         } else {
@@ -133,59 +222,77 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
       return;
     }
 
-    // Mode: 'save_as' — เรียก showSaveFilePicker ทันทีภายใน click handler เพื่อคง user gesture ของเบราว์เซอร์
+    // Mode: 'save_as' — เรียก picker ทันทีภายใน click handler เพื่อคง user gesture
+    const suggestedTs = getTimestampCompact();
+    const suggestedName = `full_snapshot_${suggestedTs}.json`;
+    let dirHandle = null;
     let fileHandle = null;
-    const suggestedName = buildSuggestedBackupName();
-    if (supportsFilePicker) {
+
+    if (format === 'separated' && supportsDirPicker) {
+      try {
+        dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
+      } catch (pickerErr) {
+        if (pickerErr?.name === 'AbortError') return;
+        dirHandle = null;
+      }
+    } else if (format === 'single' && supportsFilePicker) {
       try {
         fileHandle = await window.showSaveFilePicker({
           suggestedName,
-          types: [
-            {
-              description: 'JHCIS Drug Store Backup (.json)',
-              accept: { 'application/json': ['.json'] }
-            }
-          ]
+          types: [{ description: 'JHCIS Drug Store Backup (.json)', accept: { 'application/json': ['.json'] } }]
         });
       } catch (pickerErr) {
-        if (pickerErr?.name === 'AbortError') return; // ผู้ใช้กดยกเลิกหน้าต่างเลือกไฟล์
-        // ถ้าเรียก picker ไม่ได้ ให้fallback ไปเป็นดาวน์โหลดอัตโนมัติ
+        if (pickerErr?.name === 'AbortError') return;
         fileHandle = null;
       }
     }
 
     try {
       setSaving(true);
-      const res = await api.exportBackupSnapshot({ reason: cleanReason });
+      const res = await api.exportBackupSnapshot({ reason: cleanReason, format: 'single' });
       if (!res?.success || !res.data?.snapshot) {
         setError(res?.message || 'ไม่สามารถสร้างไฟล์สำรองข้อมูลได้');
         return;
       }
 
-      const jsonStr = JSON.stringify(res.data.snapshot, null, 2);
+      const snapshot = res.data.snapshot;
       const finalFilename = res.data.filename || suggestedName;
+      const tsSuffix = finalFilename.replace(/^full_snapshot_|\.json$/g, '') || suggestedTs;
 
-      if (fileHandle) {
+      if (format === 'separated' && dirHandle) {
+        const bundleName = `Backup_${tsSuffix}`;
+        const bundleDir = await dirHandle.getDirectoryHandle(bundleName, { create: true });
+        const catDir = await bundleDir.getDirectoryHandle('drugcatalogue', { create: true });
+        const { entries, catEntries } = buildClientSeparatedBundle(snapshot);
+
+        for (const entry of entries) {
+          await writeTextToDir(bundleDir, entry.name, entry.content);
+        }
+        for (const entry of catEntries) {
+          await writeTextToDir(catDir, entry.name, entry.content);
+        }
+
+        onBackupComplete?.({
+          type: 'success',
+          message: `บันทึกชุดไฟล์สำรองแยกหมวดสำเร็จ (${entries.length + catEntries.length} ไฟล์) ในโฟลเดอร์ "${bundleName}" เรียบร้อยแล้ว`
+        });
+      } else if (fileHandle) {
+        const jsonStr = JSON.stringify(snapshot, null, 2);
         const writable = await fileHandle.createWritable();
         await writable.write(new Blob([jsonStr], { type: 'application/json;charset=utf-8' }));
         await writable.close();
         onBackupComplete?.({
           type: 'success',
-          message: `บันทึกไฟล์สำรองข้อมูล "${fileHandle.name || finalFilename}" (${formatBytes(res.data.sizeBytes)}) ไปยังแหล่งที่เลือกเรียบร้อยแล้ว (พร้อมสำเนาในโฟลเดอร์ backup/ ของ Server)`
+          message: `บันทึกไฟล์สำรองข้อมูล "${fileHandle.name || finalFilename}" (${formatBytes(res.data.sizeBytes)}) เรียบร้อยแล้ว`
         });
       } else {
-        const blob = new Blob([jsonStr], { type: 'application/json;charset=utf-8' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = finalFilename;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        const jsonStr = JSON.stringify(snapshot, null, 2);
+        triggerBrowserDownload(finalFilename, jsonStr);
         onBackupComplete?.({
           type: 'success',
-          message: `ดาวน์โหลดไฟล์สำรองข้อมูล "${finalFilename}" (${formatBytes(res.data.sizeBytes)}) เรียบร้อยแล้ว (พร้อมสำเนาในโฟลเดอร์ backup/ ของ Server)`
+          message: format === 'separated'
+            ? `เบราว์เซอร์นี้ไม่รองรับการสร้างโฟลเดอร์แยกไฟล์โดยตรง จึงดาวน์โหลดไฟล์รวม "${finalFilename}" ให้แทน (หากต้องการโฟลเดอร์แยกไฟล์ ให้เลือกตัวเลือก "บันทึกลงโฟลเดอร์บนเครื่อง Server โดยตรง")`
+            : `ดาวน์โหลดไฟล์สำรองข้อมูล "${finalFilename}" (${formatBytes(res.data.sizeBytes)}) เรียบร้อยแล้ว`
         });
       }
       onClose();
@@ -198,7 +305,7 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col max-h-[90vh]">
+      <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-2xl w-full overflow-hidden flex flex-col max-h-[92vh]">
         {/* Header */}
         <div className="px-5 py-4 border-b border-slate-100 bg-gradient-to-r from-emerald-50 via-teal-50/50 to-white flex items-center justify-between">
           <div className="flex items-center space-x-3">
@@ -207,7 +314,7 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
             </div>
             <div>
               <h3 className="text-base font-bold text-slate-900">สำรองข้อมูลทั้งหมด (Full Backup)</h3>
-              <p className="text-xs text-slate-500">เลือกแหล่งจัดเก็บไฟล์สำรองข้อมูลที่บันทึกและนำเข้าทั้งหมดในระบบ</p>
+              <p className="text-xs text-slate-500">เลือกรูปแบบไฟล์ (แยกหมวด / ไฟล์รวม) และแหล่งจัดเก็บไฟล์สำรองข้อมูล</p>
             </div>
           </div>
           <button
@@ -221,7 +328,7 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
         </div>
 
         {/* Body */}
-        <div className="p-5 overflow-y-auto space-y-5 text-xs">
+        <div className="p-5 overflow-y-auto space-y-4 text-xs">
           {/* Live Data Summary */}
           <div>
             <div className="flex items-center justify-between mb-2">
@@ -246,10 +353,66 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
                 </div>
               ))}
             </div>
-            <p className="text-[11px] text-slate-500 mt-2 flex items-center gap-1.5">
-              <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-              รหัสผ่านฐานข้อมูล JHCIS และบัญชี 2FA จะถูกปกป้องไม่บันทึกรวมในไฟล์สำรองเพื่อความปลอดภัย
-            </p>
+          </div>
+
+          {/* Backup Format Selector */}
+          <div className="space-y-2">
+            <label className="block font-bold text-slate-700">เลือกรูปแบบไฟล์สำรอง</label>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <label
+                className={`p-3 rounded-xl border-2 cursor-pointer transition-all ${
+                  format === 'separated'
+                    ? 'border-emerald-500 bg-emerald-50/50 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="backupFormat"
+                    checked={format === 'separated'}
+                    onChange={() => setFormat('separated')}
+                    className="mt-1 accent-emerald-600"
+                  />
+                  <div>
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <FolderTree className="w-4 h-4 text-emerald-600" />
+                      <span>แยกไฟล์รายหมวด + ไฟล์รวม</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      สร้างโฟลเดอร์ <code className="bg-white px-1 rounded border border-slate-200">Backup_วันเวลา/</code> มีไฟล์แยกทุกหมวด (สต็อก, ใบรับยา, ผูกยา, catalogue) + <code className="bg-white px-1 rounded border border-slate-200">full_snapshot.json</code>
+                    </p>
+                  </div>
+                </div>
+              </label>
+
+              <label
+                className={`p-3 rounded-xl border-2 cursor-pointer transition-all ${
+                  format === 'single'
+                    ? 'border-indigo-500 bg-indigo-50/40 shadow-xs'
+                    : 'border-slate-200 bg-white hover:border-slate-300'
+                }`}
+              >
+                <div className="flex items-start gap-2.5">
+                  <input
+                    type="radio"
+                    name="backupFormat"
+                    checked={format === 'single'}
+                    onChange={() => setFormat('single')}
+                    className="mt-1 accent-indigo-600"
+                  />
+                  <div>
+                    <div className="font-bold text-slate-900 flex items-center gap-1.5">
+                      <FileJson className="w-4 h-4 text-indigo-600" />
+                      <span>ไฟล์รวมไฟล์เดียว</span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 mt-1">
+                      บันทึกเป็นไฟล์ <code className="bg-white px-1 rounded border border-slate-200">full_snapshot_*.json</code> ไฟล์เดียว สะดวกสำหรับย้ายเครื่องและกู้คืนทีเดียวครบทั้งหมด
+                    </p>
+                  </div>
+                </div>
+              </label>
+            </div>
           </div>
 
           {/* Reason / Note */}
@@ -268,38 +431,7 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
           <div className="space-y-2.5">
             <label className="block font-bold text-slate-700">เลือกแหล่งที่ต้องการเก็บไฟล์สำรอง</label>
 
-            {/* Option 1: Browser Save As */}
-            <label
-              className={`block p-3.5 rounded-xl border-2 cursor-pointer transition-all ${
-                destMode === 'save_as'
-                  ? 'border-emerald-500 bg-emerald-50/50 shadow-xs'
-                  : 'border-slate-200 hover:border-slate-300 bg-white'
-              }`}
-            >
-              <div className="flex items-start gap-3">
-                <input
-                  type="radio"
-                  name="backupDestMode"
-                  checked={destMode === 'save_as'}
-                  onChange={() => setDestMode('save_as')}
-                  className="mt-1 accent-emerald-600"
-                />
-                <div className="flex-1">
-                  <div className="font-bold text-slate-900 flex items-center gap-2">
-                    <FolderOpen className="w-4 h-4 text-emerald-600" />
-                    <span>เลือกโฟลเดอร์บนเครื่องนี้ / แฟลชไดรฟ์ (Save As)</span>
-                    <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800">แนะนำ</span>
-                  </div>
-                  <p className="text-[11px] text-slate-600 mt-1">
-                    {supportsFilePicker
-                      ? 'ระบบจะเปิดหน้าต่างให้คุณเลือกไดรฟ์หรือโฟลเดอร์ที่ต้องการเก็บไฟล์ (เช่น Flash Drive, Desktop, Drive D:) และเก็บสำเนาไว้ที่ backup/ ของ Server ด้วย'
-                      : 'เบราว์เซอร์นี้ไม่รองรับหน้าต่างเลือกโฟลเดอร์โดยตรง ระบบจะดาวน์โหลดไฟล์ลงโฟลเดอร์ Downloads ของเครื่องให้อัตโนมัติ (พร้อมเก็บสำเนาไว้ที่ backup/ ของ Server)'}
-                  </p>
-                </div>
-              </div>
-            </label>
-
-            {/* Option 2: Server Path */}
+            {/* Option 1: Server Path (supports setting permanent default dir) */}
             <label
               className={`block p-3.5 rounded-xl border-2 transition-all ${
                 !isAdmin
@@ -321,16 +453,16 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
                 <div className="flex-1 space-y-2">
                   <div className="font-bold text-slate-900 flex items-center gap-2">
                     <Server className="w-4 h-4 text-indigo-600" />
-                    <span>บันทึกลงโฟลเดอร์บนเครื่อง Server โดยตรง</span>
+                    <span>บันทึกลงโฟลเดอร์บนเครื่อง Server โดยตรง (เช่น Drive D:)</span>
                     {!isAdmin && (
                       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-200 text-slate-600">เฉพาะ Admin</span>
                     )}
                   </div>
                   <p className="text-[11px] text-slate-600">
-                    ระบุ Path ของโฟลเดอร์บนเครื่องที่รันโปรแกรม (เช่น ไดรฟ์สำรองข้อมูล, Flash Drive ที่เสียบอยู่กับ Server)
+                    ระบุ Path ของโฟลเดอร์บนเครื่อง Server และสามารถติ๊กตั้งเป็นโฟลเดอร์สำรองข้อมูลหลักถาวรของระบบได้เลย
                   </p>
                   {destMode === 'server_dir' && isAdmin && (
-                    <div className="space-y-1.5 pt-1">
+                    <div className="space-y-2 pt-1">
                       <input
                         type="text"
                         value={targetDir}
@@ -339,15 +471,6 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
                         className="w-full px-3 py-2 border border-indigo-300 bg-white rounded-lg font-mono text-[11px] text-slate-800 focus:ring-2 focus:ring-indigo-500 outline-hidden"
                       />
                       <div className="flex flex-wrap gap-1.5">
-                        {(summary?.backupDir || defaultBackupDir) && (
-                          <button
-                            type="button"
-                            onClick={() => setTargetDir(summary?.backupDir || defaultBackupDir)}
-                            className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-50 text-[10px] font-medium text-slate-700"
-                          >
-                            ใช้โฟลเดอร์ backup/ เดิม
-                          </button>
-                        )}
                         <button
                           type="button"
                           onClick={() => setTargetDir('D:\\Backup_DrugStore')}
@@ -355,9 +478,61 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
                         >
                           D:\Backup_DrugStore
                         </button>
+                        {(summary?.backupDir || defaultBackupDir) && (
+                          <button
+                            type="button"
+                            onClick={() => setTargetDir(summary?.backupDir || defaultBackupDir)}
+                            className="px-2 py-0.5 rounded bg-white border border-slate-300 hover:bg-slate-50 text-[10px] font-medium text-slate-700"
+                          >
+                            ใช้โฟลเดอร์ปัจจุบัน
+                          </button>
+                        )}
                       </div>
+                      <label className="flex items-center gap-2 text-[11px] text-indigo-950 font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={setAsDefault}
+                          onChange={(e) => setSetAsDefault(e.target.checked)}
+                          className="rounded border-indigo-300 text-indigo-600"
+                        />
+                        <span>ตั้งเป็นโฟลเดอร์สำรองข้อมูลหลักของระบบ (ให้ Auto-Backup และหน้าจอหลักเปลี่ยนมาใช้ที่นี่)</span>
+                      </label>
                     </div>
                   )}
+                </div>
+              </div>
+            </label>
+
+            {/* Option 2: Browser Save As / Directory Picker */}
+            <label
+              className={`block p-3.5 rounded-xl border-2 cursor-pointer transition-all ${
+                destMode === 'save_as'
+                  ? 'border-emerald-500 bg-emerald-50/50 shadow-xs'
+                  : 'border-slate-200 hover:border-slate-300 bg-white'
+              }`}
+            >
+              <div className="flex items-start gap-3">
+                <input
+                  type="radio"
+                  name="backupDestMode"
+                  checked={destMode === 'save_as'}
+                  onChange={() => setDestMode('save_as')}
+                  className="mt-1 accent-emerald-600"
+                />
+                <div className="flex-1">
+                  <div className="font-bold text-slate-900 flex items-center gap-2">
+                    <FolderOpen className="w-4 h-4 text-emerald-600" />
+                    <span>เลือกโฟลเดอร์บนเครื่องนี้ / แฟลชไดรฟ์ผ่านหน้าต่าง Save As</span>
+                  </div>
+                  <p className="text-[11px] text-slate-600 mt-1">
+                    {format === 'separated'
+                      ? (supportsDirPicker
+                          ? 'เปิดหน้าต่างให้คุณเลือกโฟลเดอร์ปลายทาง แล้วสร้างโฟลเดอร์ Backup_วันเวลา/ แยกไฟล์ทุกหมวดไว้ข้างในทันที'
+                          : 'เบราว์เซอร์นี้ไม่รองรับการสร้างโฟลเดอร์แยกไฟล์ผ่าน Save As — ระบบจะดาวน์โหลดไฟล์รวมแทน')
+                      : (supportsFilePicker
+                          ? 'เปิดหน้าต่างเลือกที่เก็บไฟล์ .json บนเครื่องนี้หรือแฟลชไดรฟ์'
+                          : 'เบราว์เซอร์นี้จะดาวน์โหลดไฟล์ลงโฟลเดอร์ Downloads ให้อัตโนมัติ')}
+                  </p>
                 </div>
               </div>
             </label>
@@ -372,34 +547,42 @@ export function BackupExportModal({ open, onClose, user, defaultBackupDir, onBac
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-end gap-2">
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={saving}
-            className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors"
-          >
-            ยกเลิก
-          </button>
-          <button
-            type="button"
-            onClick={handleConfirmBackup}
-            disabled={saving}
-            className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-xs transition-colors"
-          >
-            {destMode === 'save_as' ? (
-              supportsFilePicker ? <FolderOpen className="w-4 h-4" /> : <Download className="w-4 h-4" />
-            ) : (
-              <HardDrive className="w-4 h-4" />
-            )}
-            <span>
-              {saving
-                ? 'กำลังบันทึกข้อมูล...'
-                : destMode === 'save_as'
-                  ? (supportsFilePicker ? 'เลือกที่เก็บไฟล์และบันทึกสำรอง' : 'ดาวน์โหลดไฟล์สำรองข้อมูล')
-                  : 'บันทึกสำรองลงโฟลเดอร์ Server'}
-            </span>
-          </button>
+        <div className="px-5 py-3.5 border-t border-slate-100 bg-slate-50 flex items-center justify-between gap-2">
+          <span className="text-[11px] text-slate-500 flex items-center gap-1.5">
+            <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            ซ่อนรหัสผ่าน DB และบัญชี 2FA เพื่อความปลอดภัย
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={saving}
+              className="px-4 py-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-100 text-slate-700 text-xs font-semibold transition-colors"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="button"
+              onClick={handleConfirmBackup}
+              disabled={saving}
+              className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold flex items-center gap-2 shadow-xs transition-colors"
+            >
+              {destMode === 'save_as' ? (
+                (format === 'separated' && supportsDirPicker) || (format === 'single' && supportsFilePicker)
+                  ? <FolderOpen className="w-4 h-4" />
+                  : <Download className="w-4 h-4" />
+              ) : (
+                <HardDrive className="w-4 h-4" />
+              )}
+              <span>
+                {saving
+                  ? 'กำลังบันทึกข้อมูล...'
+                  : format === 'separated'
+                    ? 'บันทึกสำรองแบบแยกไฟล์ + ไฟล์รวม'
+                    : 'บันทึกสำรองแบบไฟล์รวม'}
+              </span>
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -485,7 +668,6 @@ export function RestorePreviewModal({ open, onClose, preview, source, loading, o
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4 text-xs">
-          {/* Status Banner */}
           {preview.hasExistingData ? (
             <div className="p-3.5 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 flex items-start gap-2.5">
               <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" />

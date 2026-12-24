@@ -15,9 +15,112 @@ const path = require('path');
 
 // ระบุ Root ของโปรเจกต์ (ทำงานได้ทั้งโฟลเดอร์พัฒนา และ C:\Drug Store หลังติดตั้ง)
 const PROJECT_ROOT = path.resolve(__dirname, '../../..');
-const BACKUP_DIR = process.env.JHCIS_DATA_DIR
+const DEFAULT_BACKUP_DIR = process.env.JHCIS_DATA_DIR
   ? path.join(path.resolve(process.env.JHCIS_DATA_DIR), 'backup')
   : path.join(PROJECT_ROOT, 'backup');
+
+const BACKUP_README_TEXT = [
+  '========================================================================',
+  ' โฟลเดอร์สำรองข้อมูลระบบคลังยา JHCIS (Auto-Backup Directory)',
+  '========================================================================',
+  'โฟลเดอร์นี้ใช้เก็บไฟล์สำรองข้อมูลอัตโนมัติของระบบเมื่อมีการแก้ไขหรือนำเข้าข้อมูล:',
+  '  - config_*.json        : การตั้งค่าระบบและการเชื่อมต่อฐานข้อมูล',
+  '  - mappings_*.json      : ข้อมูลการจับคู่ยา (Excel <-> JHCIS cdrug)',
+  '  - drug_settings_*.json : การตั้งค่ายาแบ่งบรรจุ (Dual-Unit) และยาหัตถการ (Floor Stock)',
+  '  - stock_counts_*.json  : ยอดยกมาและผลการตรวจนับสต็อก',
+  '  - receipts_*.json      : ประวัติใบรับยาจาก รพ.แม่ข่าย',
+  '  - full_snapshot_*.json : ภาพรวมข้อมูลทั้งหมดในจุดเวลาเดียว (Full Snapshot)',
+  '  - catalogue_*.xlsx     : ไฟล์ Drug Catalogue ที่นำเข้า',
+  '',
+  'หมายเหตุ: ระบบจะหมุนเวียนสำรองข้อมูลอัตโนมัติ ไม่ต้องคอยกดสำรองเอง'
+].join('\r\n');
+
+function getBackupDir() {
+  try {
+    const db = require('../config/db');
+    const configured = db.getConfig()?.backupDir;
+    if (configured && typeof configured === 'string') {
+      const trimmed = configured.trim();
+      if (trimmed && !trimmed.includes('\0') && path.isAbsolute(trimmed)) {
+        return path.resolve(trimmed);
+      }
+    }
+  } catch (e) {}
+  return DEFAULT_BACKUP_DIR;
+}
+
+function getIndexFile() {
+  return path.join(getBackupDir(), 'backup_index.json');
+}
+
+function setBackupDirectory(newDir, { copyExisting = false, actor = 'admin' } = {}) {
+  const db = require('../config/db');
+  const oldDir = getBackupDir();
+  const raw = String(newDir || '').trim();
+
+  if (raw === '') {
+    db.setBackupDirConfig('');
+    ensureDir(DEFAULT_BACKUP_DIR);
+    return {
+      backupDir: DEFAULT_BACKUP_DIR,
+      defaultBackupDir: DEFAULT_BACKUP_DIR,
+      isCustom: false,
+      copiedFiles: 0,
+      message: `กลับไปใช้โฟลเดอร์สำรองข้อมูลค่าเริ่มต้น (${DEFAULT_BACKUP_DIR}) เรียบร้อยแล้ว`
+    };
+  }
+
+  if (raw.includes('\0') || !path.isAbsolute(raw)) {
+    const err = new Error('กรุณาระบุโฟลเดอร์ปลายทางแบบ Absolute Path ที่ถูกต้อง (เช่น D:\\Backup_DrugStore)');
+    err.status = 400;
+    throw err;
+  }
+
+  const resolved = path.resolve(raw);
+  try {
+    ensureDir(resolved);
+    const probe = path.join(resolved, `.write_probe_${Date.now()}`);
+    fs.writeFileSync(probe, 'ok', 'utf8');
+    fs.unlinkSync(probe);
+  } catch (ioErr) {
+    const err = new Error(`ไม่สามารถสร้างหรือเขียนไฟล์ในโฟลเดอร์ "${resolved}" ได้ (${ioErr.message})`);
+    err.status = 400;
+    throw err;
+  }
+
+  const readmePath = path.join(resolved, 'README.txt');
+  if (!fs.existsSync(readmePath)) {
+    try { fs.writeFileSync(readmePath, BACKUP_README_TEXT, 'utf8'); } catch (e) {}
+  }
+
+  let copiedFiles = 0;
+  if (copyExisting && path.resolve(oldDir) !== resolved && fs.existsSync(oldDir)) {
+    try {
+      const entries = fs.readdirSync(oldDir);
+      entries.forEach(name => {
+        if (!name.endsWith('.json') && !name.endsWith('.xls') && !name.endsWith('.xlsx')) return;
+        const src = path.join(oldDir, name);
+        const dst = path.join(resolved, name);
+        try {
+          if (fs.statSync(src).isFile() && !fs.existsSync(dst)) {
+            fs.copyFileSync(src, dst);
+            copiedFiles += 1;
+          }
+        } catch (e) {}
+      });
+    } catch (e) {}
+  }
+
+  db.setBackupDirConfig(resolved);
+  console.log(`[BACKUP] 📁 เปลี่ยนโฟลเดอร์สำรองข้อมูลหลักโดย ${actor}: ${resolved} (copied=${copiedFiles})`);
+  return {
+    backupDir: resolved,
+    defaultBackupDir: DEFAULT_BACKUP_DIR,
+    isCustom: resolved !== DEFAULT_BACKUP_DIR,
+    copiedFiles,
+    message: `เปลี่ยนโฟลเดอร์สำรองข้อมูลหลักเป็น "${resolved}" เรียบร้อยแล้ว${copiedFiles > 0 ? ` (คัดลอกไฟล์เดิมมาด้วย ${copiedFiles} ไฟล์)` : ''}`
+  };
+}
 const CATALOGUE_DIR = process.env.JHCIS_CATALOGUE_DIR
   ? path.resolve(process.env.JHCIS_CATALOGUE_DIR)
   : path.join(PROJECT_ROOT, 'drugcatalogue');
@@ -61,7 +164,7 @@ function ensureDir(dir) {
 function initAllFolders() {
   const folders = [
     {
-      dir: BACKUP_DIR,
+      dir: getBackupDir(),
       readme: [
         '========================================================================',
         ' โฟลเดอร์สำรองข้อมูลระบบคลังยา JHCIS (Auto-Backup Directory)',
@@ -129,7 +232,7 @@ function initAllFolders() {
   });
 
   return {
-    backupDir: BACKUP_DIR,
+    backupDir: getBackupDir(),
     catalogueDir: CATALOGUE_DIR,
     receivedPdfDir: RECEIVED_PDF_DIR,
     receivedExcelDir: RECEIVED_EXCEL_DIR,
@@ -151,13 +254,13 @@ function getTimestampStr(d = new Date()) {
 // -------------------------------------------------------------------------
 // ดัชนีบันทึกประวัติการสำรองข้อมูล (backup/backup_index.json)
 // -------------------------------------------------------------------------
-const INDEX_FILE = path.join(BACKUP_DIR, 'backup_index.json');
-
 function getBackupIndex() {
-  ensureDir(BACKUP_DIR);
-  if (!fs.existsSync(INDEX_FILE)) return [];
+  const dir = getBackupDir();
+  const indexFile = getIndexFile();
+  ensureDir(dir);
+  if (!fs.existsSync(indexFile)) return [];
   try {
-    const raw = fs.readFileSync(INDEX_FILE, 'utf8');
+    const raw = fs.readFileSync(indexFile, 'utf8');
     return JSON.parse(raw);
   } catch (e) {
     return [];
@@ -166,7 +269,9 @@ function getBackupIndex() {
 
 function recordBackupEntry(entry) {
   try {
-    ensureDir(BACKUP_DIR);
+    const dir = getBackupDir();
+    const indexFile = getIndexFile();
+    ensureDir(dir);
     const history = getBackupIndex();
     history.unshift({
       id: `bk_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
@@ -175,7 +280,7 @@ function recordBackupEntry(entry) {
     });
     // เก็บประวัติสูงสุด 300 รายการ
     if (history.length > 300) history.splice(300);
-    fs.writeFileSync(INDEX_FILE, JSON.stringify(history, null, 2), 'utf8');
+    fs.writeFileSync(indexFile, JSON.stringify(history, null, 2), 'utf8');
     pruneOldBackups(entry.type, 25);
   } catch (e) {
     console.warn('[BACKUP] Could not write backup index:', e.message);
@@ -184,12 +289,13 @@ function recordBackupEntry(entry) {
 
 function pruneOldBackups(type, maxKeep = 25) {
   try {
-    const files = fs.readdirSync(BACKUP_DIR)
+    const dir = getBackupDir();
+    const files = fs.readdirSync(dir)
       .filter(f => f.startsWith(`${type}_`) && f.endsWith('.json') && !f.includes('_latest'))
       .map(f => ({
         name: f,
-        fullPath: path.join(BACKUP_DIR, f),
-        mtime: fs.statSync(path.join(BACKUP_DIR, f)).mtimeMs
+        fullPath: path.join(dir, f),
+        mtime: fs.statSync(path.join(dir, f)).mtimeMs
       }))
       .sort((a, b) => b.mtime - a.mtime);
 
@@ -209,7 +315,7 @@ function pruneOldBackups(type, maxKeep = 25) {
  * 2a. สำรอง config.json (การตั้งค่าเชื่อมต่อฐานข้อมูล JHCIS / ข้อมูลหน่วยบริการ)
  */
 function backupConfig(reason = 'อัปเดตการตั้งค่าระบบ', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   let configPath = CONFIG_FILES.find(p => fs.existsSync(p));
   if (!configPath) return null;
 
@@ -228,8 +334,8 @@ function backupConfig(reason = 'อัปเดตการตั้งค่า
 
     const ts = getTimestampStr();
     const backupName = `config_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'config_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'config_latest.json');
 
     const jsonStr = JSON.stringify(safeData, null, 2);
     fs.writeFileSync(targetPath, jsonStr, 'utf8');
@@ -256,7 +362,7 @@ function backupConfig(reason = 'อัปเดตการตั้งค่า
  * 2b. สำรอง mappings.json (การจับคู่ยาประจำหน่วยบริการ)
  */
 function backupMappings(reason = 'บันทึกการจับคู่ยา', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const mappingsPath = MAPPINGS_FILE;
   if (!fs.existsSync(mappingsPath)) return null;
 
@@ -264,8 +370,8 @@ function backupMappings(reason = 'บันทึกการจับคู่�
     const raw = fs.readFileSync(mappingsPath, 'utf8');
     const ts = getTimestampStr();
     const backupName = `mappings_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'mappings_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'mappings_latest.json');
 
     fs.writeFileSync(targetPath, raw, 'utf8');
     fs.writeFileSync(latestPath, raw, 'utf8');
@@ -294,7 +400,7 @@ function backupMappings(reason = 'บันทึกการจับคู่�
  * 2c. สำรอง drug_settings.json (ยาแบ่งบรรจุ 500g->10g, ยาหัตถการ Lidocaine)
  */
 function backupDrugSettings(reason = 'ตั้งค่ายาแบ่งบรรจุ/ยาหัตถการ', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const settingsPath = path.join(LOCALDB_DIR, 'drug_settings.json');
   if (!fs.existsSync(settingsPath)) return null;
 
@@ -302,8 +408,8 @@ function backupDrugSettings(reason = 'ตั้งค่ายาแบ่งบ
     const raw = fs.readFileSync(settingsPath, 'utf8');
     const ts = getTimestampStr();
     const backupName = `drug_settings_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'drug_settings_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'drug_settings_latest.json');
 
     fs.writeFileSync(targetPath, raw, 'utf8');
     fs.writeFileSync(latestPath, raw, 'utf8');
@@ -331,7 +437,7 @@ function backupDrugSettings(reason = 'ตั้งค่ายาแบ่งบ
  * 2d. สำรอง stock_counts.json (ยอดยกมาและการตรวจนับสต็อก)
  */
 function backupStockCounts(reason = 'นำเข้า/ปรับปรุงยอดยกมา', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const countsPath = path.join(LOCALDB_DIR, 'stock_counts.json');
   if (!fs.existsSync(countsPath)) return null;
 
@@ -339,8 +445,8 @@ function backupStockCounts(reason = 'นำเข้า/ปรับปรุง
     const raw = fs.readFileSync(countsPath, 'utf8');
     const ts = getTimestampStr();
     const backupName = `stock_counts_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'stock_counts_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'stock_counts_latest.json');
 
     fs.writeFileSync(targetPath, raw, 'utf8');
     fs.writeFileSync(latestPath, raw, 'utf8');
@@ -369,7 +475,7 @@ function backupStockCounts(reason = 'นำเข้า/ปรับปรุง
  * 2e. สำรอง receipts.json (ประวัติใบรับยา)
  */
 function backupReceipts(reason = 'นำเข้าใบรับยา', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const receiptsPath = path.join(LOCALDB_DIR, 'receipts.json');
   if (!fs.existsSync(receiptsPath)) return null;
 
@@ -377,8 +483,8 @@ function backupReceipts(reason = 'นำเข้าใบรับยา', acto
     const raw = fs.readFileSync(receiptsPath, 'utf8');
     const ts = getTimestampStr();
     const backupName = `receipts_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'receipts_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'receipts_latest.json');
 
     fs.writeFileSync(targetPath, raw, 'utf8');
     fs.writeFileSync(latestPath, raw, 'utf8');
@@ -406,7 +512,7 @@ function backupReceipts(reason = 'นำเข้าใบรับยา', acto
  * 2e-2. สำรอง substock_transfers.json (ประวัติการเบิกยาคลังในไปเคาน์เตอร์)
  */
 function backupSubstockTransfers(reason = 'บันทึกเบิกยาคลังใน', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const transfersPath = path.join(LOCALDB_DIR, 'substock_transfers.json');
   if (!fs.existsSync(transfersPath)) return null;
 
@@ -414,8 +520,8 @@ function backupSubstockTransfers(reason = 'บันทึกเบิกยา�
     const raw = fs.readFileSync(transfersPath, 'utf8');
     const ts = getTimestampStr();
     const backupName = `substock_transfers_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'substock_transfers_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'substock_transfers_latest.json');
 
     fs.writeFileSync(targetPath, raw, 'utf8');
     fs.writeFileSync(latestPath, raw, 'utf8');
@@ -443,7 +549,7 @@ function backupSubstockTransfers(reason = 'บันทึกเบิกยา�
  * 2e-3. สำรอง fiscal_years.json (ข้อมูลปีงบประมาณและประวัติปิดงวด/ยกยอด)
  */
 function backupFiscalYears(reason = 'อัปเดตปีงบประมาณ', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const fyPath = path.join(LOCALDB_DIR, 'fiscal_years.json');
   if (!fs.existsSync(fyPath)) return null;
 
@@ -451,8 +557,8 @@ function backupFiscalYears(reason = 'อัปเดตปีงบประม�
     const raw = fs.readFileSync(fyPath, 'utf8');
     const ts = getTimestampStr();
     const backupName = `fiscal_years_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'fiscal_years_latest.json');
+    const targetPath = path.join(getBackupDir(), backupName);
+    const latestPath = path.join(getBackupDir(), 'fiscal_years_latest.json');
 
     fs.writeFileSync(targetPath, raw, 'utf8');
     fs.writeFileSync(latestPath, raw, 'utf8');
@@ -480,12 +586,12 @@ function backupFiscalYears(reason = 'อัปเดตปีงบประม�
  * 2f. สำรองไฟล์ Drug Catalogue ที่ผู้ใช้อัปโหลด
  */
 function backupCatalogue(sourcePathOrBuffer, filename, reason = 'อัปโหลด Drug Catalogue', actor = 'system') {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   try {
     const ts = getTimestampStr();
     const safeName = path.basename(filename).replace(/[^a-zA-Z0-9_\u0E00-\u0E7F.-]/g, '_');
     const backupName = `catalogue_${ts}_${safeName}`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
+    const targetPath = path.join(getBackupDir(), backupName);
 
     if (Buffer.isBuffer(sourcePathOrBuffer)) {
       fs.writeFileSync(targetPath, sourcePathOrBuffer);
@@ -591,10 +697,10 @@ function readCurrentState() {
 }
 
 function getLiveBackupSummary() {
-  ensureDir(BACKUP_DIR);
+  ensureDir(getBackupDir());
   const state = readCurrentState();
   return {
-    backupDir: BACKUP_DIR,
+    backupDir: getBackupDir(),
     counts: {
       stockCounts: Object.keys(state.stockCounts).length,
       stockCountsAudit: state.stockCountsAudit.length,
@@ -611,13 +717,86 @@ function getLiveBackupSummary() {
   };
 }
 
+function buildSeparatedFilesMap(snapshot) {
+  const entries = [
+    { relativePath: 'full_snapshot.json', content: JSON.stringify(snapshot, null, 2) },
+    { relativePath: 'stock_counts.json', content: JSON.stringify(snapshot.stockCounts || {}, null, 2) },
+    { relativePath: 'stock_counts_audit.json', content: JSON.stringify(snapshot.stockCountsAudit || [], null, 2) },
+    { relativePath: 'receipts.json', content: JSON.stringify(snapshot.receipts || [], null, 2) },
+    { relativePath: 'substock_transfers.json', content: JSON.stringify(snapshot.substockTransfers || [], null, 2) },
+    { relativePath: 'adjustments.json', content: JSON.stringify(snapshot.adjustments || [], null, 2) },
+    { relativePath: 'mappings.json', content: JSON.stringify(snapshot.mappings || [], null, 2) },
+    { relativePath: 'drug_settings.json', content: JSON.stringify(snapshot.drugSettings || {}, null, 2) },
+    { relativePath: 'fiscal_years.json', content: JSON.stringify(snapshot.fiscalYears || { activeFy: null, years: {} }, null, 2) },
+    { relativePath: 'safety_settings.json', content: JSON.stringify(snapshot.safetySettings || DEFAULT_SAFETY_SETTINGS, null, 2) },
+    { relativePath: 'config.json', content: JSON.stringify(snapshot.config || {}, null, 2) }
+  ];
+
+  const catMeta = snapshot.drugCatalogues?.meta || {};
+  const catFiles = snapshot.drugCatalogues?.files || {};
+  entries.push({
+    relativePath: 'drugcatalogue/_catalogue_meta.json',
+    content: JSON.stringify(catMeta, null, 2)
+  });
+  Object.keys(catFiles).forEach(fname => {
+    const safeName = path.basename(fname);
+    if (!safeName || safeName.startsWith('.') || safeName.startsWith('_catalogue_meta')) return;
+    entries.push({
+      relativePath: `drugcatalogue/${safeName}`,
+      content: JSON.stringify(catFiles[fname], null, 2)
+    });
+  });
+
+  entries.push({
+    relativePath: 'README.txt',
+    content: [
+      '========================================================================',
+      ' ชุดไฟล์สำรองข้อมูลแบบแยกหมวด (JHCIS Drug Store Separated Backup)',
+      '========================================================================',
+      `เวลาที่สำรอง: ${snapshot.createdAt || ''}`,
+      `หมายเหตุ: ${snapshot.reason || ''}`,
+      `ผู้สำรอง: ${snapshot.actor || ''}`,
+      '',
+      'ไฟล์ภายในโฟลเดอร์นี้:',
+      '  - full_snapshot.json       : ไฟล์รวมทุกหมวด (ใช้ Restore ครั้งเดียวได้ครบทั้งหมด)',
+      '  - stock_counts.json        : สต็อกยกมา / ผลตรวจนับ',
+      '  - stock_counts_audit.json  : ประวัติการตรวจนับ',
+      '  - receipts.json            : ใบรับยาจาก รพ.แม่ข่าย',
+      '  - substock_transfers.json  : ประวัติเบิกยาคลังใน (QR)',
+      '  - adjustments.json         : รายการปรับปรุง / ตัดจำหน่าย',
+      '  - mappings.json            : การจับคู่ยา (Excel <-> JHCIS)',
+      '  - drug_settings.json       : ตั้งค่ายาเฉพาะ / ขวดใช้ร่วม / BUD',
+      '  - fiscal_years.json        : ข้อมูลปีงบประมาณและยอดยกมาแต่ละปี',
+      '  - safety_settings.json     : ตั้งค่าเฝ้าระวังยา (Triple Whammy / คู่ยา)',
+      '  - config.json              : ข้อมูลหน่วยบริการ (ซ่อนรหัสผ่าน DB แล้ว)',
+      '  - drugcatalogue/           : ไฟล์ Drug Catalogue และ _catalogue_meta.json',
+      '',
+      'วิธีกู้คืน (Restore):',
+      '  เปิดหน้า ตั้งค่า JHCIS -> กดปุ่ม "กู้คืนข้อมูลจากไฟล์ (Restore)"',
+      '  แล้วเลือก full_snapshot.json (ทั้งระบบ) หรือเลือกเฉพาะไฟล์หมวดที่ต้องการได้เลย'
+    ].join('\r\n')
+  });
+
+  return entries;
+}
+
 /**
  * 2g. สร้างภาพรวมสำรองข้อมูลทั้งหมดในจุดเวลาเดียว (Full System Snapshot)
- * รวม config + mappings + drug_settings + stock_counts + receipts + substock + adjustments + fiscal_years + safety_settings + drug_catalogues
+ * รองรับ options: { targetDir, format: 'single' | 'separated', setAsDefault, returnSnapshot }
  */
 function createFullSnapshot(reason = 'สำรองข้อมูลทั้งหมด', actor = 'system', options = {}) {
-  ensureDir(BACKUP_DIR);
   try {
+    const rawTarget = options && options.targetDir !== undefined && options.targetDir !== null
+      ? String(options.targetDir).trim()
+      : '';
+
+    if (options?.setAsDefault && rawTarget) {
+      setBackupDirectory(rawTarget, { copyExisting: false, actor });
+    }
+
+    const activeBackupDir = getBackupDir();
+    ensureDir(activeBackupDir);
+
     const state = readCurrentState();
     const snapshot = {
       schemaVersion: 2,
@@ -665,49 +844,73 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
       drugCatalogues: Object.keys(snapshot.drugCatalogues.files || {}).length
     };
 
+    const ts = getTimestampStr(new Date(snapshot.createdAt));
+    const backupName = `full_snapshot_${ts}.json`;
+    const targetPath = path.join(activeBackupDir, backupName);
+    const latestPath = path.join(activeBackupDir, 'full_snapshot_latest.json');
+
+    let resolvedTargetDir = null;
     let customSavedPath = null;
-    if (options && options.targetDir !== undefined && options.targetDir !== null && String(options.targetDir).trim() !== '') {
-      const rawTarget = String(options.targetDir).trim();
+    if (rawTarget) {
       if (rawTarget.includes('\0') || !path.isAbsolute(rawTarget)) {
         const err = new Error('กรุณาระบุโฟลเดอร์ปลายทางแบบ Absolute Path ที่ถูกต้อง (เช่น D:\\Backup_DrugStore)');
         err.status = 400;
         throw err;
       }
-      const resolvedTargetDir = path.resolve(rawTarget);
+      resolvedTargetDir = path.resolve(rawTarget);
       ensureDir(resolvedTargetDir);
-      customSavedPath = path.join(resolvedTargetDir, `full_snapshot_${getTimestampStr(new Date(snapshot.createdAt))}.json`);
+      customSavedPath = path.join(resolvedTargetDir, backupName);
     }
-
-    const ts = getTimestampStr(new Date(snapshot.createdAt));
-    const backupName = `full_snapshot_${ts}.json`;
-    const targetPath = path.join(BACKUP_DIR, backupName);
-    const latestPath = path.join(BACKUP_DIR, 'full_snapshot_latest.json');
 
     const jsonStr = JSON.stringify(snapshot, null, 2);
     const sizeBytes = Buffer.byteLength(jsonStr, 'utf8');
     fs.writeFileSync(targetPath, jsonStr, 'utf8');
     fs.writeFileSync(latestPath, jsonStr, 'utf8');
 
-    if (customSavedPath) {
-      customSavedPath = path.join(path.dirname(customSavedPath), backupName);
+    if (customSavedPath && path.resolve(customSavedPath) !== path.resolve(targetPath)) {
       fs.writeFileSync(customSavedPath, jsonStr, 'utf8');
+    }
+
+    let bundleFolderName = null;
+    let bundleFolderPath = null;
+    let separatedFileCount = 0;
+    if (options?.format === 'separated') {
+      const bundleBaseDir = resolvedTargetDir || activeBackupDir;
+      bundleFolderName = `Backup_${ts}`;
+      bundleFolderPath = path.join(bundleBaseDir, bundleFolderName);
+      ensureDir(bundleFolderPath);
+      const separatedEntries = buildSeparatedFilesMap(snapshot);
+      separatedEntries.forEach(entry => {
+        const outPath = path.join(bundleFolderPath, entry.relativePath);
+        ensureDir(path.dirname(outPath));
+        fs.writeFileSync(outPath, entry.content, 'utf8');
+        separatedFileCount += 1;
+      });
     }
 
     recordBackupEntry({
       type: 'full_snapshot',
       filename: backupName,
-      label: `ภาพรวมข้อมูลระบบครบวงจร (Full Snapshot)`,
-      reason: customSavedPath ? `${reason} (สำเนาที่: ${customSavedPath})` : reason,
+      label: bundleFolderName
+        ? `ภาพรวมครบวงจร + แยกไฟล์ (${bundleFolderName})`
+        : 'ภาพรวมข้อมูลระบบครบวงจร (Full Snapshot)',
+      reason: bundleFolderPath
+        ? `${reason} (แยกไฟล์ไว้ที่: ${bundleFolderPath})`
+        : (customSavedPath ? `${reason} (สำเนาที่: ${customSavedPath})` : reason),
       actor,
       sizeBytes
     });
 
-    console.log(`[BACKUP] 🌟 สร้าง Full System Snapshot เรียบร้อย: backup/${backupName}${customSavedPath ? ` + ${customSavedPath}` : ''}`);
+    console.log(`[BACKUP] 🌟 สร้าง Full System Snapshot เรียบร้อย: ${targetPath}${bundleFolderPath ? ` + separated(${bundleFolderPath})` : ''}`);
     return {
       success: true,
       filename: backupName,
       path: targetPath,
-      customSavedPath,
+      backupDir: activeBackupDir,
+      customSavedPath: customSavedPath || (resolvedTargetDir ? path.join(resolvedTargetDir, backupName) : null),
+      bundleFolderName,
+      bundleFolderPath,
+      separatedFileCount,
       sizeBytes,
       createdAt: snapshot.createdAt,
       summary,
@@ -723,14 +926,15 @@ function createFullSnapshot(reason = 'สำรองข้อมูลทั้
  * 3. รายการไฟล์สำรองข้อมูลทั้งหมด
  */
 function listBackups() {
-  ensureDir(BACKUP_DIR);
+  const activeBackupDir = getBackupDir();
+  ensureDir(activeBackupDir);
   const index = getBackupIndex();
   const indexMap = new Map(index.map(i => [i.filename, i]));
 
-  const files = fs.readdirSync(BACKUP_DIR)
+  const files = fs.readdirSync(activeBackupDir)
     .filter(f => (f.endsWith('.json') || f.endsWith('.xlsx') || f.endsWith('.xls')) && f !== 'backup_index.json')
     .map(filename => {
-      const fullPath = path.join(BACKUP_DIR, filename);
+      const fullPath = path.join(activeBackupDir, filename);
       const stat = fs.statSync(fullPath);
       const meta = indexMap.get(filename) || {};
       const isLatest = filename.includes('_latest');
@@ -761,7 +965,9 @@ function listBackups() {
     .sort((a, b) => new Date(b.modifiedAt) - new Date(a.modifiedAt));
 
   return {
-    backupDir: BACKUP_DIR,
+    backupDir: activeBackupDir,
+    defaultBackupDir: DEFAULT_BACKUP_DIR,
+    isCustomBackupDir: path.resolve(activeBackupDir) !== path.resolve(DEFAULT_BACKUP_DIR),
     totalFiles: files.length,
     files
   };
@@ -999,9 +1205,26 @@ function normalizeCatalogueBaseName(filename) {
   return path.basename(String(filename || '')).replace(/\.[^/.]+$/, '');
 }
 
+function normalizeUploadedJsonToSnapshot(parsed, sourceFilename = '') {
+  if (isPlainObject(parsed) && RECOGNIZED_KEYS.some(k => parsed[k] !== undefined && parsed[k] !== null)) {
+    return parsed;
+  }
+  const base = path.basename(String(sourceFilename || '')).toLowerCase();
+  if (base.startsWith('stock_counts_audit') && Array.isArray(parsed)) return { stockCountsAudit: parsed };
+  if (base.startsWith('stock_counts') && isPlainObject(parsed)) return { stockCounts: parsed };
+  if (base.startsWith('receipts') && Array.isArray(parsed)) return { receipts: parsed };
+  if (base.startsWith('substock_transfers') && Array.isArray(parsed)) return { substockTransfers: parsed };
+  if (base.startsWith('adjustments') && Array.isArray(parsed)) return { adjustments: parsed };
+  if (base.startsWith('mappings') && Array.isArray(parsed)) return { mappings: parsed };
+  if (base.startsWith('drug_settings') && isPlainObject(parsed)) return { drugSettings: parsed };
+  if (base.startsWith('fiscal_years') && isPlainObject(parsed)) return { fiscalYears: parsed };
+  if (base.startsWith('safety_settings') && isPlainObject(parsed)) return { safetySettings: parsed };
+  return parsed;
+}
+
 function normalizeSingleBackupToSnapshot(filename) {
   const safeFilename = path.basename(String(filename || ''));
-  const sourcePath = path.join(BACKUP_DIR, safeFilename);
+  const sourcePath = path.join(getBackupDir(), safeFilename);
   if (!fs.existsSync(sourcePath)) {
     const err = new Error(`ไม่พบไฟล์สำรอง "${safeFilename}" ในโฟลเดอร์ backup`);
     err.status = 404;
@@ -1009,12 +1232,10 @@ function normalizeSingleBackupToSnapshot(filename) {
   }
   const parsed = JSON.parse(fs.readFileSync(sourcePath, 'utf8'));
   if (safeFilename.startsWith('full_snapshot_')) return parsed;
-  if (safeFilename.startsWith('mappings_')) return { mappings: parsed };
-  if (safeFilename.startsWith('stock_counts_')) return { stockCounts: parsed };
-  if (safeFilename.startsWith('drug_settings_')) return { drugSettings: parsed };
-  if (safeFilename.startsWith('receipts_')) return { receipts: parsed };
-  if (safeFilename.startsWith('substock_transfers_')) return { substockTransfers: parsed };
-  if (safeFilename.startsWith('fiscal_years_')) return { fiscalYears: parsed };
+  const wrapped = normalizeUploadedJsonToSnapshot(parsed, safeFilename);
+  if (isPlainObject(wrapped) && RECOGNIZED_KEYS.some(k => wrapped[k] !== undefined && wrapped[k] !== null)) {
+    return wrapped;
+  }
   const err = new Error(`ไม่รองรับการตรวจสอบ/กู้คืนสำหรับไฟล์ประเภทนี้ (${safeFilename})`);
   err.status = 400;
   throw err;
@@ -1023,9 +1244,9 @@ function normalizeSingleBackupToSnapshot(filename) {
 /**
  * 3b. ตรวจสอบเปรียบเทียบไฟล์สำรองกับข้อมูลปัจจุบันก่อนกู้คืน (Pre-Restore Diff Preview)
  */
-function previewRestoreSnapshot({ snapshot, filename } = {}) {
-  const resolved = snapshot && isPlainObject(snapshot)
-    ? snapshot
+function previewRestoreSnapshot({ snapshot, filename, sourceFilename } = {}) {
+  const resolved = snapshot !== undefined && snapshot !== null
+    ? normalizeUploadedJsonToSnapshot(snapshot, sourceFilename || filename || '')
     : (filename ? normalizeSingleBackupToSnapshot(filename) : null);
 
   if (!isPlainObject(resolved)) {
@@ -1113,9 +1334,10 @@ function previewRestoreSnapshot({ snapshot, filename } = {}) {
  * - ไม่เขียนทับ config การเชื่อมต่อ JHCIS (host/port/user/password/db) และไม่แตะต้อง 2FA (mfa_users.json) / sessions
  * - Reload stores + mappings + safety + config ในหน่วยความจำทันทีโดยไม่ต้องรีสตาร์ทเซิร์ฟเวอร์
  */
-function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = false, mode = 'replace_all', skipPreBackup = false } = {}) {
+function restoreFromSnapshotObject(rawSnapshot, { actor = 'admin', includeConfig = false, mode = 'replace_all', skipPreBackup = false, sourceFilename = '' } = {}) {
+  const snapshot = normalizeUploadedJsonToSnapshot(rawSnapshot, sourceFilename);
   if (!isPlainObject(snapshot)) {
-    const err = new Error('ไฟล์ Snapshot ไม่ถูกต้อง (ต้องเป็น JSON Object)');
+    const err = new Error('ไฟล์ Snapshot ไม่ถูกต้อง (ต้องเป็น JSON Object หรือไฟล์แยกหมวดที่รองรับ)');
     err.status = 400;
     throw err;
   }
@@ -1362,7 +1584,7 @@ function restoreFromSnapshotObject(snapshot, { actor = 'admin', includeConfig = 
  */
 function restoreFromBackup(filename, actor = 'admin', options = {}) {
   const safeFilename = path.basename(filename);
-  const sourcePath = path.join(BACKUP_DIR, safeFilename);
+  const sourcePath = path.join(getBackupDir(), safeFilename);
 
   if (!fs.existsSync(sourcePath)) {
     const err = new Error(`ไม่พบไฟล์สำรอง "${safeFilename}" ในโฟลเดอร์ backup`);
@@ -1399,14 +1621,19 @@ function restoreFromBackup(filename, actor = 'admin', options = {}) {
   return restoreFromSnapshotObject(snapshot, {
     actor,
     includeConfig: Boolean(options.includeConfig),
-    mode: options.mode || 'replace_all'
+    mode: options.mode || 'replace_all',
+    sourceFilename: safeFilename
   });
 }
 
 module.exports = {
   PROJECT_ROOT,
-  BACKUP_DIR,
+  BACKUP_DIR: DEFAULT_BACKUP_DIR,
+  DEFAULT_BACKUP_DIR,
   CATALOGUE_DIR,
+  getBackupDir,
+  setBackupDirectory,
+  buildSeparatedFilesMap,
   initAllFolders,
   backupConfig,
   backupMappings,

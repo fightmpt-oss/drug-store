@@ -30,6 +30,7 @@ const defaultConfig = {
   autoUpdateOnLaunch: true,
   autoCheckUpdates: true,
   updateRepo: 'fightmpt-oss/drug-store',
+  backupDir: '',
   allowedOrigins: ['http://localhost:5050', 'http://localhost:3000', 'http://127.0.0.1:5050', 'http://127.0.0.1:3000']
 };
 
@@ -375,6 +376,12 @@ async function saveConfig(newConfig, actor = 'admin') {
   return getConfig();
 }
 
+function setBackupDirConfig(backupDir) {
+  currentConfig = { ...currentConfig, backupDir: String(backupDir || '').trim() };
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(currentConfig, null, 2), 'utf8');
+  return currentConfig.backupDir;
+}
+
 async function reloadConfig() {
   let reloaded = { ...defaultConfig };
   if (fs.existsSync(CONFIG_FILE)) {
@@ -391,6 +398,12 @@ async function reloadConfig() {
   currentConfig = reloaded;
   await initPool(currentConfig);
   return getConfig();
+}
+
+function setBackupDirConfig(backupDir) {
+  currentConfig = { ...currentConfig, backupDir: String(backupDir || '').trim() };
+  fs.writeFileSync(CONFIG_FILE, JSON.stringify(currentConfig, null, 2), 'utf8');
+  return currentConfig.backupDir;
 }
 
 function getConfig() {
@@ -474,6 +487,7 @@ module.exports = {
   initPool,
   testConnection,
   saveConfig,
+  setBackupDirConfig,
   reloadConfig,
   getConfig,
   getSchemaStatus,
