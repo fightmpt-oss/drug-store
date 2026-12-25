@@ -1166,8 +1166,8 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                         <span className="text-[10px] bg-slate-200 text-slate-800 px-1.5 py-0.5 rounded">คลังใน + เคาน์เตอร์</span>
                       </div>
                       <div className="text-2xl sm:text-3xl font-black text-slate-900 mt-1 font-mono">
-                        {(drugInfo.hybridSummary?.totalPcuBalance ?? 0).toLocaleString()}
-                        <span className="text-xs font-semibold text-slate-600 ml-1">{counterUnit}</span>
+                        {(drugInfo.hybridSummary?.trackedPcuBalance ?? drugInfo.hybridSummary?.totalPcuBalance ?? 0).toLocaleString()}
+                        <span className="text-xs font-semibold text-slate-600 ml-1">{isFloorStock ? mainUnit : counterUnit}</span>
                       </div>
                       <div className="text-[11px] text-slate-600 mt-1">
                         ยอดรวมคงเหลือจริงทั้งหน่วยงาน

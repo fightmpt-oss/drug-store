@@ -717,7 +717,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                       </div>
                       {isRepackaged && (
                         <div className="text-[10px] font-bold text-blue-700 font-mono mt-0.5">
-                          รวม รพ.สต.: {(drugInfo.hybridSummary?.totalPcuBalance ?? 0).toLocaleString()} {counterUnit}
+                          รวม รพ.สต.: {(drugInfo.hybridSummary?.trackedPcuBalance ?? drugInfo.hybridSummary?.totalPcuBalance ?? 0).toLocaleString()} {counterUnit}
                         </div>
                       )}
                     </>
