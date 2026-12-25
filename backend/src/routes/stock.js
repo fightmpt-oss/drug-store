@@ -451,7 +451,7 @@ function fiscalRangeForDate(dateStr) {
 
 router.post('/substock/transfer', async (req, res) => {
   try {
-    const { drugcode, drugname, hosdrugcode, hospitalDrugName, lotno, dateexpire, amount, date, note } = req.body;
+    const { drugcode, drugname, hosdrugcode, hospitalDrugName, lotno, dateexpire, amount, date, note, excludeSameDayDispense } = req.body;
     const settings = getDrugSettings(drugcode) || {};
     const factor = Number(settings.conversionFactor) > 1 ? Number(settings.conversionFactor) : 1;
     const numAmount = Number(amount) || 0;
@@ -560,7 +560,8 @@ router.post('/substock/transfer', async (req, res) => {
       mainStoreUnit,
       counterUnit,
       date,
-      note
+      note,
+      excludeSameDayDispense: Boolean(excludeSameDayDispense)
     }, req.user?.displayName || req.user?.username || 'เจ้าหน้าที่ห้องยา');
 
     const updatedInfo = await getDrugSubstockInfo(drugcode);

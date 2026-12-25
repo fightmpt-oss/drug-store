@@ -581,7 +581,7 @@ export default function StockCardModal({ drugcode, onClose, initialDateRange, on
                             {Number(data.hybridSummary.counterBalance || 0).toLocaleString()} <span className="text-xs font-normal">{counterUnit}</span>
                           </div>
                           <div className="text-[10px] text-slate-500">
-                            เบิกมา {Number(data.hybridSummary.totalTransferredToCounter || 0).toLocaleString()} {mainUnit}{isRepackaged ? ` (= ${(data.hybridSummary.totalTransferredToCounter * factor).toLocaleString()} ${counterUnit})` : ''} (ตั้งแต่ {data.hybridSummary.firstSubstockDate}) − จ่าย JHCIS {Number(data.hybridSummary.dispensedFromCounter || 0).toLocaleString()} {counterUnit}
+                            เบิกมา {Number(data.hybridSummary.totalTransferredToCounter || 0).toLocaleString()} {mainUnit}{isRepackaged ? ` (= ${(data.hybridSummary.totalTransferredToCounter * factor).toLocaleString()} ${counterUnit})` : ''} (ตั้งแต่ {data.hybridSummary.firstSubstockDate}{data.hybridSummary.excludeFirstDayDispense ? ' ไม่หักยอดวันเบิก' : ''}) − จ่าย JHCIS {Number(data.hybridSummary.dispensedFromCounter || 0).toLocaleString()} {counterUnit}
                           </div>
                         </>
                       ) : (

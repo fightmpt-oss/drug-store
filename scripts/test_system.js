@@ -1180,6 +1180,35 @@ async function run() {
     `edited=${editedRecItem?.lotno}/${editedRecItem?.amount}, delOk=${!tmpStillExists}, fri=${fridayBlockRes.status}:${fridayBlockRes.data?.code}, mon=${mondayAllowRes.status}`
   );
 
+  // ---------- 16j. EXCLUDE SAME-DAY OLD-COUNTER DISPENSE (ไม่หักยอดจ่ายยาเก่าในวันที่เบิก) ----------
+  const excRecRes = await api('POST', '/api/excel/import', {
+    receiveno: 'REC-EXC-001',
+    receivedate: '2026-06-01',
+    supplier: 'รพ.สารภี',
+    sourceType: 'manual',
+    items: [{ drugcode: '0002', drugname: 'Amoxicillin 500 mg capsule', lotno: 'LOT-EXC-1', dateexpire: '2028-06-01', amount: 500, costprice: 1.2 }]
+  }, TOKEN);
+  const excTxRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0002',
+    amount: 500,
+    date: '2026-06-15', // วันจันทร์ — mockData มีจ่ายยา 0002 จำนวน 200 วันนี้ และ 250+300+350=900 วันถัดๆ ไป
+    lotno: 'LOT-EXC-1',
+    dateexpire: '2028-06-01',
+    excludeSameDayDispense: true
+  }, TOKEN);
+  const excInfoRes = await api('GET', '/api/stock/substock/drug/0002?startDate=2025-10-01&endDate=2026-09-30', null, TOKEN);
+  const excHybrid = excInfoRes.data?.data?.hybridSummary || {};
+
+  log('EXCLUDE SAME-DAY DISPENSE: ติ๊กไม่หักยอดจ่ายยาเก่าวันเบิก (2026-06-15) → นับ 200 เป็นยาเก่าเคาน์เตอร์ และตัด Lot ใหม่เฉพาะวันถัดไป (900)',
+    excRecRes.status === 200 &&
+    excTxRes.status === 200 &&
+    excHybrid.firstSubstockDate === '2026-06-15' &&
+    excHybrid.excludeFirstDayDispense === true &&
+    excHybrid.dispensedBeforeTransfer === 200 &&
+    excHybrid.dispensedFromCounter === 900,
+    `firstDate=${excHybrid.firstSubstockDate}, excl=${excHybrid.excludeFirstDayDispense}, before=${excHybrid.dispensedBeforeTransfer}, fromCounter=${excHybrid.dispensedFromCounter}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

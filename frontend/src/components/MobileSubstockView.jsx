@@ -75,6 +75,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
   });
   const [withdrawDate, setWithdrawDate] = useState(() => getLatestAllowedDate([1]));
   const [withdrawNote, setWithdrawNote] = useState('เบิกยาจากคลังในไปวางหน้าเคาน์เตอร์');
+  const [excludeSameDayDispense, setExcludeSameDayDispense] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [closingBottle, setClosingBottle] = useState(false);
 
@@ -137,6 +138,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
     setError(null);
     setSuccessData(null);
     setWithdrawAmount('');
+    setExcludeSameDayDispense(false);
     setSearchQuery('');
   };
 
@@ -198,6 +200,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
           setSelectedExp('');
         }
         setWithdrawAmount('');
+        setExcludeSameDayDispense(false);
       } else {
         setError(res.message || `ไม่พบข้อมูลยาสำหรับรหัส "${code}"`);
       }
@@ -278,7 +281,8 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
         mainStoreUnit: mainUnit,
         counterUnit,
         date: withdrawDate,
-        note: withdrawNote
+        note: withdrawNote,
+        excludeSameDayDispense
       });
 
       if (res.success) {
@@ -949,6 +953,19 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                     }`}
                   />
                 </div>
+                {!isFloorStock && (
+                  <label className="flex items-start gap-2 p-2 rounded-xl bg-amber-50/70 border border-amber-200 cursor-pointer text-[11px]">
+                    <input
+                      type="checkbox"
+                      checked={excludeSameDayDispense}
+                      onChange={(e) => setExcludeSameDayDispense(e.target.checked)}
+                      className="mt-0.5 rounded border-amber-400 text-amber-600"
+                    />
+                    <span className="leading-snug text-amber-950 font-semibold">
+                      ไม่หักยอดจ่ายยาเก่าในวันที่เบิก (เริ่มตัด Lot ใหม่วันถัดไป)
+                    </span>
+                  </label>
+                )}
                 {isDisallowedDay && (
                   <div className="p-1.5 rounded-xl bg-rose-50 border border-rose-300 text-[11px] font-bold text-center text-rose-900 flex flex-wrap items-center justify-center gap-1.5">
                     <span>🔒 เปิดเบิกเฉพาะวัน{(withdrawalPolicy.allowedDayNames || ['จันทร์']).join(', ')}เท่านั้น</span>

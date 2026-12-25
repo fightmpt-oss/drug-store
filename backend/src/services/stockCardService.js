@@ -585,14 +585,19 @@ async function getDrugStockSummary(filters = {}) {
     // ยอดเบิกออกจากคลังยาใน (หน่วยคลังยาใน เช่น กระปุก 500g หรือ ขวด 20 ml)
     const totalTransferredToCounter = substockTransfers.reduce((s, t) => s + t.amount, 0);
     const hasSubstockTransfers = totalTransferredToCounter > 0;
-    const firstSubstockDate = substockTransfers.length > 0 ? substockTransfers[0].date : null;
+    const firstTransfer = substockTransfers.length > 0 ? substockTransfers[0] : null;
+    const firstSubstockDate = firstTransfer ? firstTransfer.date : null;
+    const excludeFirstDayDispense = Boolean(firstTransfer?.excludeSameDayDispense);
 
-    // แยกยอดจ่าย JHCIS: ก่อนเบิกคลังในครั้งแรก = จ่ายจากยาเก่าหน้าเคาน์เตอร์ (ไม่หักคลังใน 1 ต.ค.), ตั้งแต่วันเบิก = ตัดยอดที่เคาน์เตอร์
+    // แยกยอดจ่าย JHCIS: ก่อนเบิกคลังในครั้งแรก (หรือรวมวันเบิกถ้าติ๊ก excludeSameDayDispense) = จ่ายจากยาเก่าหน้าเคาน์เตอร์
     let dispensedBeforeTransfer = 0;
     let dispensedFromCounter = 0;
     Object.keys(dispenseDayMap).forEach(day => {
       if (day >= activityFrom && day <= endDate) {
-        if (firstSubstockDate && day >= firstSubstockDate) {
+        const countedOnCounter = firstSubstockDate
+          ? (excludeFirstDayDispense ? day > firstSubstockDate : day >= firstSubstockDate)
+          : false;
+        if (countedOnCounter) {
           dispensedFromCounter += dispenseDayMap[day];
         } else {
           dispensedBeforeTransfer += dispenseDayMap[day];
@@ -821,6 +826,7 @@ async function getDrugStockSummary(filters = {}) {
       openedBottle: floorInfo.openedBottle,
       hasSubstockTransfers,
       firstSubstockDate,
+      excludeFirstDayDispense,
       dispensedBeforeTransfer,
       dispensedFromCounter,
       rawJhcisBalance,
@@ -1310,12 +1316,17 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
     .slice()
     .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : (a.createdAt || '').localeCompare(b.createdAt || '')));
   const hasSubstockTransfers = totalTransferredToCounter > 0;
-  const firstSubstockDate = substockTransfersSorted.length > 0 ? substockTransfersSorted[0].date : null;
+  const firstTransfer = substockTransfersSorted.length > 0 ? substockTransfersSorted[0] : null;
+  const firstSubstockDate = firstTransfer ? firstTransfer.date : null;
+  const excludeFirstDayDispense = Boolean(firstTransfer?.excludeSameDayDispense);
   let dispensedBeforeTransfer = 0;
   let dispensedFromCounter = 0;
   Object.keys(dispenseDayMap).forEach(day => {
     if (day >= activityFrom && day <= E) {
-      if (firstSubstockDate && day >= firstSubstockDate) {
+      const countedOnCounter = firstSubstockDate
+        ? (excludeFirstDayDispense ? day > firstSubstockDate : day >= firstSubstockDate)
+        : false;
+      if (countedOnCounter) {
         dispensedFromCounter += dispenseDayMap[day];
       } else {
         dispensedBeforeTransfer += dispenseDayMap[day];
@@ -1341,6 +1352,7 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
     dispensedBeforeTransfer,
     dispensedFromCounter,
     firstSubstockDate,
+    excludeFirstDayDispense,
     counterBalance,
     counterUnit,
     conversionFactor: factor,

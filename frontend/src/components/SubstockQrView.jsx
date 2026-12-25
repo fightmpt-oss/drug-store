@@ -161,6 +161,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     !withdrawalPolicy.allowedDays.includes(withdrawDow)
   );
   const [withdrawNote, setWithdrawNote] = useState('เบิกยาจากคลังในไปวางจุดจ่ายยาหน้าเคาน์เตอร์');
+  const [excludeSameDayDispense, setExcludeSameDayDispense] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Camera Scanner State (Universal jsQR + BarcodeDetector + Photo Capture Fallback)
@@ -317,6 +318,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
           setWithdrawalPolicy(res.data.withdrawalPolicy);
         }
         setScanInput('');
+        setExcludeSameDayDispense(false);
         // เลือก Lot ที่มียอดคงเหลือ > 0 และหมดอายุเร็วที่สุด (FEFO) อัตโนมัติ
         const lots = res.data.mainStoreLots || [];
         const firstAvailable = lots.find(l => Number(l.remaining) > 0) || lots[0];
@@ -520,13 +522,15 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
         mainStoreUnit: mainUnit,
         counterUnit,
         date: withdrawDate,
-        note: withdrawNote
+        note: withdrawNote,
+        excludeSameDayDispense
       });
 
       if (res.success) {
         setSuccessMsg(`${res.message} (วันที่เบิก: ${formatThaiDateBe(withdrawDate)})`);
         setDrugInfo(res.data);
         setWithdrawAmount('');
+        setExcludeSameDayDispense(false);
         // อัปเดต Lot อัตโนมัติหาก Lot เดิมหมด
         const normExp = (x) => (x && x !== 'ไม่ระบุ' ? String(x).trim() : '');
         const lots = res.data?.mainStoreLots || [];
@@ -1149,7 +1153,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                             <span className="text-xs font-semibold text-blue-700 ml-1">{counterUnit}</span>
                           </div>
                           <div className="text-[11px] text-blue-700 mt-1">
-                            เบิกมาเคาน์เตอร์ {(drugInfo.hybridSummary?.totalTransferredToCounter ?? 0).toLocaleString()} {mainUnit}{isRepackaged ? ` (= ${(drugInfo.hybridSummary?.totalTransferredToCounter * factor).toLocaleString()} ${counterUnit})` : ''} − จ่าย JHCIS {(drugInfo.hybridSummary?.totalDispensed ?? 0).toLocaleString()} {counterUnit}
+                            เบิกมาเคาน์เตอร์ {(drugInfo.hybridSummary?.totalTransferredToCounter ?? 0).toLocaleString()} {mainUnit}{isRepackaged ? ` (= ${(drugInfo.hybridSummary?.totalTransferredToCounter * factor).toLocaleString()} ${counterUnit})` : ''} − จ่าย JHCIS {(drugInfo.hybridSummary?.dispensedFromCounter ?? 0).toLocaleString()} {counterUnit}{drugInfo.hybridSummary?.excludeFirstDayDispense ? ' (ไม่รวมยอดยาเก่าวันเบิก)' : ''}
                           </div>
                         </>
                       )}
@@ -1500,6 +1504,23 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     </div>
                   </div>
 
+                  {!isFloorStock && (
+                    <label className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-50/70 border border-amber-200 cursor-pointer text-xs">
+                      <input
+                        type="checkbox"
+                        checked={excludeSameDayDispense}
+                        onChange={(e) => setExcludeSameDayDispense(e.target.checked)}
+                        className="mt-0.5 rounded border-amber-400 text-amber-600"
+                      />
+                      <span className="leading-snug">
+                        <strong className="text-amber-950 block">ไม่หักยอดจ่ายยาเก่าในวันที่เบิก (เริ่มตัดจ่าย Lot ใหม่ตั้งแต่วันถัดไป)</strong>
+                        <span className="text-[11px] text-amber-800">
+                          ติ๊กช่องนี้เมื่อในวันที่เบิกมีการจ่ายยาเก่าหน้าเคาน์เตอร์ชิ้นสุดท้ายไปแล้ว และยา Lot ใหม่ที่เบิกจะเริ่มจ่ายในวันถัดไป
+                        </span>
+                      </span>
+                    </label>
+                  )}
+
                   {isDisallowedDay && (
                     <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-2">
                       <div className="font-bold">
@@ -1599,6 +1620,11 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                               {t.beforeCountDate && (
                                 <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-bold">
                                   ก่อนวันนับ (ไม่ตัดยอด)
+                                </span>
+                              )}
+                              {t.excludeSameDayDispense && (
+                                <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 border border-indigo-200 text-[10px] font-bold">
+                                  ไม่หักยอดวันเบิก
                                 </span>
                               )}
                             </div>

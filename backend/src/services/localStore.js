@@ -502,7 +502,7 @@ async function setDrugSettings(drugcode, patch, actor) {
 }
 
 // ---------- การเบิกยาจากคลังยาในไปจุดจ่ายยาเคาน์เตอร์ (Sub-stock Transfers via QR Scan) ----------
-async function saveSubstockTransfer({ drugcode, drugname, hosdrugcode, hospitalDrugName, lotno, dateexpire, amount, conversionFactor, counterYield, mainStoreUnit, counterUnit, date, note }, actor) {
+async function saveSubstockTransfer({ drugcode, drugname, hosdrugcode, hospitalDrugName, lotno, dateexpire, amount, conversionFactor, counterYield, mainStoreUnit, counterUnit, date, note, excludeSameDayDispense }, actor) {
   if (!drugcode) { const err = new Error('กรุณาระบุรหัสยา'); err.status = 400; throw err; }
   const qty = Math.abs(Number(amount) || 0);
   if (qty <= 0) { const err = new Error('จำนวนที่เบิกต้องมากกว่า 0'); err.status = 400; throw err; }
@@ -531,6 +531,7 @@ async function saveSubstockTransfer({ drugcode, drugname, hosdrugcode, hospitalD
     counterUnit: counterUnit || '',
     dispensedBy: actor || 'เจ้าหน้าที่ห้องยา',
     note: note || 'เบิกยาจากคลังยาในไปจุดจ่ายยาหน้าเคาน์เตอร์',
+    excludeSameDayDispense: Boolean(excludeSameDayDispense),
     createdAt: new Date().toISOString()
   };
 
