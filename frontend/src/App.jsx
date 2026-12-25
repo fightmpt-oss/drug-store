@@ -9,6 +9,7 @@ import DrugUsageReportView from './components/DrugUsageReportView';
 import InitialStockCountView from './components/InitialStockCountView';
 import SettingsView from './components/SettingsView';
 import DrugSafetyView from './components/DrugSafetyView';
+import StockAuditView from './components/StockAuditView';
 import SubstockQrView from './components/SubstockQrView';
 import MobileSubstockView from './components/MobileSubstockView';
 import StockCardModal from './components/StockCardModal';
@@ -20,6 +21,7 @@ import { api } from './services/api';
 const TAB_TO_PATH = {
   dashboard: '/dashboard',
   safety: '/safety',
+  'stock-audit': '/stock-audit',
   'initial-count': '/initial-count',
   import: '/import',
   'substock-qr': '/drug-qr',
@@ -35,6 +37,8 @@ const PATH_TO_TAB = {
   '/home': 'dashboard',
   '/dashboard': 'dashboard',
   '/safety': 'safety',
+  '/stock-audit': 'stock-audit',
+  '/audit': 'stock-audit',
   '/initial-count': 'initial-count',
   '/count': 'initial-count',
   '/stock-count': 'initial-count',
@@ -557,6 +561,16 @@ export default function App() {
             <DrugSafetyView
               dbConfig={dbConfig}
               onLiveCountChange={(count) => setSafetyAlertCount(count)}
+            />
+          )}
+
+          {activeTab === 'stock-audit' && (
+            <StockAuditView
+              onOpenStockCard={handleOpenStockCard}
+              onOpenPatientDispense={handleOpenPatientDispense}
+              onOpenSubstockQr={handleOpenSubstockQr}
+              onNavigateToCount={() => navigateToTab('initial-count')}
+              onNavigateToImport={() => navigateToTab('import')}
             />
           )}
 

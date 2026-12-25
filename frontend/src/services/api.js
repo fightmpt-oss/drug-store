@@ -138,6 +138,44 @@ export const api = {
     return request(`/stock/alerts`);
   },
 
+  // Stock Health Audit (ตรวจสอบความผิดปกติสต็อก & ข้อมูล JHCIS)
+  async getStockHealthAudit(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    ).toString();
+    return request(`/stock/audit-health${query ? `?${query}` : ''}`);
+  },
+
+  async downloadStockHealthAuditExcel(params = {}) {
+    const query = new URLSearchParams(
+      Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== '')
+    ).toString();
+    const token = getToken();
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`${BASE_URL}/stock/audit-health/export-excel${query ? `?${query}` : ''}`, { headers });
+    if (!res.ok) {
+      let msg = `ส่งออกไฟล์ Excel ไม่สำเร็จ (HTTP ${res.status})`;
+      try {
+        const data = await res.json();
+        if (data?.message) msg = data.message;
+      } catch (e) {}
+      return { success: false, message: msg };
+    }
+    const blob = await res.blob();
+    const disp = res.headers.get('content-disposition') || '';
+    const match = disp.match(/filename="?([^"]+)"?/i);
+    const filename = match ? match[1] : `Stock_Health_Audit.xlsx`;
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    return { success: true, filename };
+  },
+
   // Single Drug Stock Card
   async getStockCard(drugcode, params = {}) {
     const query = new URLSearchParams(params).toString();

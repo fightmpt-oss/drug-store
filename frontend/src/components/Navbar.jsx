@@ -14,6 +14,7 @@ import {
   Menu,
   Pin,
   ShieldAlert,
+  FileSearch,
   Bell,
   BellRing,
   QrCode,
@@ -99,6 +100,7 @@ export default function Navbar({
   const tabLabels = {
     'dashboard': { label: 'แดชบอร์ด Drug Stock', icon: BarChart3 },
     'safety': { label: 'เฝ้าระวังยา (Triple Whammy)', icon: ShieldAlert },
+    'stock-audit': { label: 'ตรวจความผิดปกติสต็อก (Stock Audit)', icon: FileSearch },
     'initial-count': { label: 'ตรวจนับสต็อกยกมา', icon: ClipboardCheck },
     'import': { label: 'นำเข้าใบรับยา (Excel/PDF)', icon: FileSpreadsheet },
     'substock-qr': { label: 'เบิกยาคลังในไปจุดจ่ายยาเคาน์เตอร์ (QR Sub-Stock)', icon: QrCode },

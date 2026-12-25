@@ -26,7 +26,21 @@ function addDaysIso(isoDate, days) {
   return d.toISOString().slice(0, 10);
 }
 
-function resolveFloorStockAndBud(drug, settings, substockTransfers = [], dispenseDayMap = {}, today = new Date().toISOString().slice(0, 10)) {
+function toLocalIsoDate(val = new Date()) {
+  if (!val) return null;
+  if (typeof val === 'string') {
+    const m = val.match(/^(\d{4}-\d{2}-\d{2})/);
+    if (m) return m[1];
+  }
+  const d = val instanceof Date ? val : new Date(val);
+  if (isNaN(d.getTime())) return null;
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
+}
+
+function resolveFloorStockAndBud(drug, settings, substockTransfers = [], dispenseDayMap = {}, today = toLocalIsoDate()) {
   const floorStock = detectFloorStockInfo(drug, drug, settings);
   if (!floorStock || !floorStock.isFloorStock) {
     return { isFloorStock: false, floorStock: null, openedBottle: null };
@@ -224,13 +238,17 @@ async function fetchDispenseDayMap(startDate, endDate) {
     try {
       const pool = getPool();
       const [rows] = await pool.query(`
-        SELECT drugcode, DATE(dateupdate) as d, SUM(unit) as units
-        FROM visitdrug
-        WHERE DATE(dateupdate) >= ? AND DATE(dateupdate) <= ?
-        GROUP BY drugcode, DATE(dateupdate)
+        SELECT vd.drugcode,
+               DATE_FORMAT(COALESCE(v.visitdate, vd.dateupdate), '%Y-%m-%d') as d,
+               SUM(vd.unit) as units
+        FROM visitdrug vd
+        LEFT JOIN visit v ON vd.pcucode = v.pcucode AND vd.visitno = v.visitno
+        WHERE COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) >= ?
+          AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) <= ?
+        GROUP BY vd.drugcode, d
       `, [startDate, endDate]);
       rows.forEach(r => {
-        const key = r.d ? new Date(r.d).toISOString().slice(0, 10) : null;
+        const key = toLocalIsoDate(r.d);
         if (!key) return;
         if (!map[r.drugcode]) map[r.drugcode] = {};
         map[r.drugcode][key] = (map[r.drugcode][key] || 0) + (Number(r.units) || 0);
@@ -259,19 +277,19 @@ async function fetchJhcisReceiptRows(startDate, endDate) {
   try {
     const pool = getPool();
     const [rRows] = await pool.query(`
-      SELECT r.receiveno, DATE(r.receivedate) as receivedate, r.companyname as supplier,
-             d.drugcode, d.lotno, DATE(d.expiredate) as dateexpire, d.amount, d.cost as costprice
+      SELECT r.receiveno, DATE_FORMAT(r.receivedate, '%Y-%m-%d') as receivedate, r.companyname as supplier,
+             d.drugcode, d.lotno, DATE_FORMAT(d.expiredate, '%Y-%m-%d') as dateexpire, d.amount, d.cost as costprice
       FROM drugstorereceive r
       JOIN drugstorereceivedetail d ON r.receiveno = d.receiveno AND r.pcucode = d.pcucode
       WHERE DATE(r.receivedate) >= ? AND DATE(r.receivedate) <= ?
     `, [startDate, endDate]);
     return rRows.map(r => ({
       receiveno: r.receiveno,
-      receivedate: r.receivedate ? new Date(r.receivedate).toISOString().slice(0, 10) : startDate,
+      receivedate: toLocalIsoDate(r.receivedate) || startDate,
       supplier: r.supplier,
       drugcode: r.drugcode,
       lotno: r.lotno || '',
-      dateexpire: r.dateexpire ? new Date(r.dateexpire).toISOString().slice(0, 10) : null,
+      dateexpire: toLocalIsoDate(r.dateexpire) || null,
       amount: Number(r.amount) || 0,
       costprice: Number(r.costprice) || 0
     }));
@@ -525,7 +543,7 @@ async function getDrugStockSummary(filters = {}) {
   } = filters;
 
   const drugs = await getAllDrugsWithLocal();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toLocalIsoDate();
 
   const dispenseMap = await fetchDispenseDayMap(startDate, endDate);
   const jhcisReceiptRows = await fetchJhcisReceiptRows(startDate, endDate);
@@ -1228,7 +1246,7 @@ async function getStockCardDetail(drugcode, startDate, endDate, mode = 'main_sto
   };
 
   const settings = getDrugSettings(drugcode) || {};
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toLocalIsoDate();
   const floorInfo = resolveFloorStockAndBud(drug, settings, substockTransfers, dispenseDayMap, today);
   const isFloorStock = floorInfo.isFloorStock;
   const factor = (!isFloorStock && Number(settings.conversionFactor) > 1) ? Number(settings.conversionFactor) : 1;
@@ -1520,7 +1538,9 @@ function assignLotsFromSubstockTransfers(transfers = [], factor = 1, visitsAsc =
   const sortedTransfers = transfers
     .slice()
     .sort((a, b) => (a.date !== b.date ? a.date.localeCompare(b.date) : (a.createdAt || '').localeCompare(b.createdAt || '')));
-  const firstTransferDate = sortedTransfers.length > 0 ? sortedTransfers[0].date : null;
+  const firstTransfer = sortedTransfers.length > 0 ? sortedTransfers[0] : null;
+  const firstTransferDate = firstTransfer ? firstTransfer.date : null;
+  const excludeFirstDay = Boolean(firstTransfer?.excludeSameDayDispense);
 
   const sortedVisits = visitsAsc.slice().sort((a, b) => {
     const dCmp = String(a.dispensedate || '').localeCompare(String(b.dispensedate || ''));
@@ -1540,7 +1560,8 @@ function assignLotsFromSubstockTransfers(transfers = [], factor = 1, visitsAsc =
     const vUnits = Number(v.unit) || 0;
     const exactKey = `${v.visitno}|${vDate}|${vUnits}`;
 
-    if (!firstTransferDate || !vDate || vDate < firstTransferDate) {
+    const isPreTransfer = !firstTransferDate || !vDate || (excludeFirstDay ? vDate <= firstTransferDate : vDate < firstTransferDate);
+    if (isPreTransfer) {
       const info = {
         lotSource: 'PRE_TRANSFER_COUNTER',
         lotTraceLabel: 'ยาเก่าหน้าเคาน์เตอร์ (ก่อนเบิกคลังใน)',
@@ -1630,18 +1651,20 @@ function assignLotsFromSubstockTransfers(transfers = [], factor = 1, visitsAsc =
 
   return {
     firstTransferDate,
-    lookup: (visitno, dispensedate, unit) =>
-      exactMap.get(`${visitno}|${dispensedate}|${Number(unit) || 0}`) ||
-      visitMap.get(String(visitno)) || {
-        lotSource: firstTransferDate && dispensedate >= firstTransferDate ? 'OVER_TRANSFERRED' : 'PRE_TRANSFER_COUNTER',
-        lotTraceLabel: firstTransferDate && dispensedate >= firstTransferDate
-          ? 'เกินยอดเบิกคลังใน (รอสแกนเบิก)'
-          : 'ยาเก่าหน้าเคาน์เตอร์ (ก่อนเบิกคลังใน)',
-        tracedLotNo: '',
-        tracedDateExpire: '',
-        tracedTransferDate: '',
-        tracedLots: []
-      }
+    lookup: (visitno, dispensedate, unit) => {
+      const isCountedOnCounter = firstTransferDate && dispensedate && (excludeFirstDay ? dispensedate > firstTransferDate : dispensedate >= firstTransferDate);
+      return exactMap.get(`${visitno}|${dispensedate}|${Number(unit) || 0}`) ||
+        visitMap.get(String(visitno)) || {
+          lotSource: isCountedOnCounter ? 'OVER_TRANSFERRED' : 'PRE_TRANSFER_COUNTER',
+          lotTraceLabel: isCountedOnCounter
+            ? 'เกินยอดเบิกคลังใน (รอสแกนเบิก)'
+            : 'ยาเก่าหน้าเคาน์เตอร์ (ก่อนเบิกคลังใน)',
+          tracedLotNo: '',
+          tracedDateExpire: '',
+          tracedTransferDate: '',
+          tracedLots: []
+        };
+    }
   };
 }
 
@@ -1673,6 +1696,7 @@ async function getDrugDispensingHistory(drugcode, options = {}) {
   const substockSummary = {
     hasTransfers: transfers.length > 0,
     firstTransferDate: transfers.length > 0 ? transfers[0].date : null,
+    excludeFirstDayDispense: Boolean(transfers[0]?.excludeSameDayDispense),
     totalTransfers: transfers.length,
     totalTransferredCounterUnits,
     factor
@@ -1686,8 +1710,10 @@ async function getDrugDispensingHistory(drugcode, options = {}) {
                COUNT(vd.visitno) as totalVisits,
                COALESCE(SUM(vd.unit), 0) as totalUnits
         FROM visitdrug vd
-        JOIN visit v ON vd.visitno = v.visitno
-        WHERE vd.drugcode = ? AND DATE(vd.dateupdate) >= ? AND DATE(vd.dateupdate) <= ?
+        JOIN visit v ON vd.pcucode = v.pcucode AND vd.visitno = v.visitno
+        WHERE vd.drugcode = ?
+          AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) >= ?
+          AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) <= ?
       `, [drugcode, startDate, endDate]);
 
       const distinctPatients = Number(aggRows[0]?.distinctPatients) || 0;
@@ -1700,11 +1726,13 @@ async function getDrugDispensingHistory(drugcode, options = {}) {
         const traceFrom = transfers[0].date;
         const [ascRows] = await pool.query(`
           SELECT vd.visitno, vd.unit,
-                 COALESCE(DATE_FORMAT(vd.dateupdate, '%Y-%m-%d'), DATE_FORMAT(v.visitdate, '%Y-%m-%d')) as dispensedate,
-                 COALESCE(DATE_FORMAT(vd.dateupdate, '%H:%i:%s'), v.timestart, '') as dispensetime
+                 COALESCE(DATE_FORMAT(v.visitdate, '%Y-%m-%d'), DATE_FORMAT(vd.dateupdate, '%Y-%m-%d')) as dispensedate,
+                 COALESCE(v.timestart, DATE_FORMAT(vd.dateupdate, '%H:%i:%s'), '') as dispensetime
           FROM visitdrug vd
-          JOIN visit v ON vd.visitno = v.visitno
-          WHERE vd.drugcode = ? AND DATE(vd.dateupdate) >= ? AND DATE(vd.dateupdate) <= ?
+          JOIN visit v ON vd.pcucode = v.pcucode AND vd.visitno = v.visitno
+          WHERE vd.drugcode = ?
+            AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) >= ?
+            AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) <= ?
           ORDER BY dispensedate ASC, dispensetime ASC, vd.visitno ASC
         `, [drugcode, traceFrom, endDate]);
         lotTracer = assignLotsFromSubstockTransfers(transfers, factor, ascRows);
@@ -1716,8 +1744,8 @@ async function getDrugDispensingHistory(drugcode, options = {}) {
         SELECT vd.visitno, vd.drugcode, cdrug.drugname, vd.unit,
                COALESCE(u.unitsellname, cdrug.unitsell, 'หน่วย') as drugunit,
                vd.costprice, vd.dose,
-               COALESCE(DATE_FORMAT(vd.dateupdate, '%Y-%m-%d'), DATE_FORMAT(v.visitdate, '%Y-%m-%d')) as dispensedate,
-               COALESCE(DATE_FORMAT(vd.dateupdate, '%H:%i:%s'), v.timestart, '') as dispensetime,
+               COALESCE(DATE_FORMAT(v.visitdate, '%Y-%m-%d'), DATE_FORMAT(vd.dateupdate, '%Y-%m-%d')) as dispensedate,
+               COALESCE(v.timestart, DATE_FORMAT(vd.dateupdate, '%H:%i:%s'), '') as dispensetime,
                COALESCE(DATE_FORMAT(vd.dateupdate, '%Y-%m-%d %H:%i:%s'), '') as dateupdate,
                v.pid, p.fname, p.lname, p.idcard, p.birth, p.sex,
                ct.titlename,
@@ -1725,12 +1753,14 @@ async function getDrugDispensingHistory(drugcode, options = {}) {
         FROM visitdrug vd
         JOIN cdrug ON vd.drugcode = cdrug.drugcode
         LEFT JOIN cdrugunitsell u ON cdrug.unitsell = u.unitsellcode
-        JOIN visit v ON vd.visitno = v.visitno
+        JOIN visit v ON vd.pcucode = v.pcucode AND vd.visitno = v.visitno
         LEFT JOIN person p ON v.pid = p.pid
         LEFT JOIN ctitle ct ON p.prename = ct.titlecode
         LEFT JOIN visitdiag vdiag ON vd.visitno = vdiag.visitno AND (vdiag.dxtype = '01' OR vdiag.dxtype = '1' OR vdiag.dxtype IS NULL)
         LEFT JOIN cdisease cd ON vdiag.diagcode = cd.diseasecode
-        WHERE vd.drugcode = ? AND DATE(vd.dateupdate) >= ? AND DATE(vd.dateupdate) <= ?
+        WHERE vd.drugcode = ?
+          AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) >= ?
+          AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) <= ?
       `;
       const params = [drugcode, startDate, endDate];
       if (search) {
@@ -1738,7 +1768,7 @@ async function getDrugDispensingHistory(drugcode, options = {}) {
         const s = `%${search}%`;
         params.push(s, s, s, s, s);
       }
-      query += ` ORDER BY vd.dateupdate DESC LIMIT ?`;
+      query += ` ORDER BY COALESCE(v.visitdate, DATE(vd.dateupdate)) DESC, vd.visitno DESC LIMIT ?`;
       params.push(cappedLimit);
 
       const [rows] = await pool.query(query, params);
@@ -1867,8 +1897,10 @@ async function getDrugUsageReport(startDate, endDate) {
              SUM(v.unit * COALESCE(c.sell, 0)) as totalSell
       FROM visitdrug v
       JOIN cdrug c ON v.drugcode = c.drugcode
+      LEFT JOIN visit vis ON v.pcucode = vis.pcucode AND v.visitno = vis.visitno
       LEFT JOIN cdrugunitsell u ON c.unitsell = u.unitsellcode
-      WHERE DATE(v.dateupdate) >= ? AND DATE(v.dateupdate) <= ?
+      WHERE COALESCE(DATE(vis.visitdate), DATE(v.dateupdate)) >= ?
+        AND COALESCE(DATE(vis.visitdate), DATE(v.dateupdate)) <= ?
       GROUP BY c.drugcode, c.drugname, c.drugtype, c.drugtypesub, drugunit
       ORDER BY totalUnits DESC
     `;
@@ -1958,7 +1990,7 @@ function buildUsageReport(rows, startDate, endDate) {
 async function getVarianceReport(asOfDate) {
   assertDataAvailable('รายงานความคลาดเคลื่อนสต็อก');
   const counts = getStockCounts();
-  const today = new Date().toISOString().slice(0, 10);
+  const today = toLocalIsoDate();
   const target = asOfDate || today;
   const drugs = await getAllDrugsWithLocal();
   const drugMap = {};
@@ -2153,10 +2185,524 @@ async function getStockAlertsSummary() {
   };
 }
 
+// ---------- ตรวจสอบความผิดปกติสต็อก & ข้อมูล JHCIS ทั้งระบบ (Stock Health Audit) ----------
+const INVENTORY_DRUG_TYPES = new Set(['01', '10', '02', '03', '11']);
+
+async function getStockHealthAudit(options = {}) {
+  assertDataAvailable('ตรวจสอบความผิดปกติสต็อกทั้งระบบ');
+  const fy = currentFiscalYear();
+  const S = options.startDate || fy.startDate;
+  const E = options.endDate || fy.endDate;
+  const drugTypeFilter = options.drugTypeFilter || 'all';
+  const today = toLocalIsoDate();
+
+  const summaryRes = await getDrugStockSummary({
+    startDate: S,
+    endDate: E,
+    pageSize: 'all',
+    drugFlagFilter: '1',
+    drugTypeFilter
+  });
+  const items = summaryRes.items || [];
+  const itemByCode = new Map(items.map(it => [String(it.drugcode), it]));
+
+  const dispenseMap = await fetchDispenseDayMap(S, E);
+  const counts = getCountsForPeriod(S, E);
+  const allReceipts = findReceipts({ startDate: '1970-01-01', endDate: E });
+  const allTransfers = listSubstockTransfers({ startDate: S, endDate: E });
+
+  // ก. ผิดปกติในการคีย์จ่ายยาใน JHCIS (unit <= 0, ยาฉีด/น้ำ/ครีม/หยอด >= 5, หรือยาทั่วไป >= 300)
+  const jhcisOutliers = [];
+  if (isLive()) {
+    try {
+      const pool = getPool();
+      let typeList = ['01', '10', '02', '03', '11'];
+      if (drugTypeFilter && drugTypeFilter !== 'all') {
+        const requested = String(drugTypeFilter)
+          .split(',')
+          .flatMap(t => {
+            const x = t.trim();
+            if (x === '01_10') return ['01', '10'];
+            if (x === '03_11') return ['03', '11'];
+            return [x];
+          })
+          .filter(x => INVENTORY_DRUG_TYPES.has(x));
+        if (requested.length > 0) typeList = [...new Set(requested)];
+      }
+      const placeholders = typeList.map(() => '?').join(',');
+      const [rows] = await pool.query(`
+        SELECT vd.drugcode, cd.drugname, cd.drugtype,
+               COALESCE(u.unitsellname, cd.unitsell, 'หน่วย') as drugunit,
+               vd.visitno,
+               COALESCE(DATE_FORMAT(v.visitdate, '%Y-%m-%d'), DATE_FORMAT(vd.dateupdate, '%Y-%m-%d')) as visitdate,
+               vd.unit,
+               CASE
+                 WHEN vd.unit <= 0 OR vd.unit IS NULL THEN 'zero_or_neg'
+                 WHEN COALESCE(cd.unitsell, '') NOT IN ('027', '028', 'เม็ด', 'แคปซูล')
+                   AND cd.drugname REGEXP '[0-9] ?ml|syr|cream|gel|oint|drop|inj|vial|amp|inh|spray|tube|ขวด|หลอด|ตลับ|ครีม|ยาน้ำ|ฉีด|พ่น'
+                   AND cd.drugname NOT REGEXP 'tab|cap|เม็ด|แคปซูล|ซอง|ors'
+                   AND vd.unit >= 5 THEN 'non_tab_high'
+                 WHEN vd.unit >= 300 THEN 'very_high'
+                 ELSE 'ok'
+               END as outlier_kind
+        FROM visitdrug vd
+        JOIN visit v ON vd.pcucode = v.pcucode AND vd.visitno = v.visitno
+        JOIN cdrug cd ON vd.drugcode = cd.drugcode
+        LEFT JOIN cdrugunitsell u ON cd.unitsell = u.unitsellcode
+        WHERE COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) >= ?
+          AND COALESCE(DATE(v.visitdate), DATE(vd.dateupdate)) <= ?
+          AND cd.drugflag = '1'
+          AND cd.drugtype IN (${placeholders})
+          AND (
+            vd.unit <= 0 OR vd.unit IS NULL
+            OR vd.unit >= 300
+            OR (
+              COALESCE(cd.unitsell, '') NOT IN ('027', '028', 'เม็ด', 'แคปซูล')
+              AND cd.drugname REGEXP '[0-9] ?ml|syr|cream|gel|oint|drop|inj|vial|amp|inh|spray|tube|ขวด|หลอด|ตลับ|ครีม|ยาน้ำ|ฉีด|พ่น'
+              AND cd.drugname NOT REGEXP 'tab|cap|เม็ด|แคปซูล|ซอง|ors'
+              AND vd.unit >= 5
+            )
+          )
+        ORDER BY FIELD(outlier_kind, 'zero_or_neg', 'non_tab_high', 'very_high'), vd.unit DESC
+        LIMIT 150
+      `, [S, E, ...typeList]);
+
+      for (const r of rows) {
+        const it = itemByCode.get(String(r.drugcode));
+        const kind = r.outlier_kind;
+        const severity = kind === 'very_high' ? 'warning' : 'critical';
+        const reason = kind === 'zero_or_neg'
+          ? 'จำนวนจ่ายเป็น 0 หรือติดลบ'
+          : kind === 'non_tab_high'
+          ? 'ยาฉีด/ยาน้ำ/ครีม/ยาหยอด คีย์จ่ายต่อครั้งสูงผิดปกติ (≥ 5 หน่วย)'
+          : 'จ่ายต่อครั้ง ≥ 300 หน่วย (ตรวจว่านัดยาวหรือคีย์เกิน)';
+        jhcisOutliers.push({
+          drugcode: String(r.drugcode),
+          drugname: r.drugname || it?.drugname || '',
+          drugtype: r.drugtype || it?.drugtype || '',
+          drugtypeShortName: it?.drugtypeShortName || JHCIS_DRUG_TYPES[r.drugtype]?.shortName || r.drugtype || '',
+          drugunit: r.drugunit || it?.drugunit || 'หน่วย',
+          visitno: r.visitno,
+          visitdate: toLocalIsoDate(r.visitdate) || '',
+          unit: Number(r.unit) || 0,
+          severity,
+          reason
+        });
+      }
+    } catch (e) {
+      console.warn('Error querying JHCIS outliers for audit:', e.message);
+    }
+  } else if (isDemo()) {
+    const nonTabRe = /[0-9] ?ml|syr|cream|gel|oint|drop|inj|vial|amp|inh|spray|tube|ขวด|หลอด|ตลับ|ครีม|ยาน้ำ|ฉีด|พ่น/i;
+    const tabRe = /tab|cap|เม็ด|แคปซูล|ซอง|ors/i;
+    for (const d of (memoryStore.dispensing || [])) {
+      if (d.date < S || d.date > E) continue;
+      const it = itemByCode.get(String(d.drugcode));
+      if (!it || !INVENTORY_DRUG_TYPES.has(String(it.drugtype))) continue;
+      const u = Number(d.unit);
+      const isNonTab = !['เม็ด', 'แคปซูล', '027', '028'].includes(String(it.drugunit || ''))
+        && nonTabRe.test(String(it.drugname || ''))
+        && !tabRe.test(String(it.drugname || ''));
+      let severity = null;
+      let reason = '';
+      if (!Number.isFinite(u) || u <= 0) {
+        severity = 'critical';
+        reason = 'จำนวนจ่ายเป็น 0 หรือติดลบ';
+      } else if (isNonTab && u >= 5) {
+        severity = 'critical';
+        reason = 'ยาฉีด/ยาน้ำ/ครีม/ยาหยอด คีย์จ่ายต่อครั้งสูงผิดปกติ (≥ 5 หน่วย)';
+      } else if (u >= 300) {
+        severity = 'warning';
+        reason = 'จ่ายต่อครั้ง ≥ 300 หน่วย (ตรวจว่านัดยาวหรือคีย์เกิน)';
+      }
+      if (severity) {
+        jhcisOutliers.push({
+          drugcode: String(it.drugcode),
+          drugname: it.drugname,
+          drugtype: it.drugtype,
+          drugtypeShortName: it.drugtypeShortName,
+          drugunit: it.drugunit || 'หน่วย',
+          visitno: d.visitno,
+          visitdate: d.date,
+          unit: Number.isFinite(u) ? u : 0,
+          severity,
+          reason
+        });
+      }
+    }
+    jhcisOutliers.sort((a, b) => (a.severity !== b.severity ? (a.severity === 'critical' ? -1 : 1) : b.unit - a.unit));
+  }
+
+  // ข. ยาหมดอายุที่ยังมีคงเหลือในระบบ
+  const expiredWithStock = [];
+  // ค. ยามียอดคงเหลือแต่ไม่ระบุวันหมดอายุ
+  const missingExpiry = [];
+  // ง. ยาที่จ่ายใน JHCIS เกินยอดยกมา + รับเข้า (ไม่รวม Floor Stock)
+  const dispensedExceedsStock = [];
+  // จ. ยาที่มีการจ่ายใน JHCIS แต่ยังไม่มียอดยกมาและยังไม่มีใบรับเข้า
+  const dispensedNoStock = [];
+  // ฉ. ยอดคลังใน / เคาน์เตอร์ติดลบ หรือคลาดเคลื่อนจากการเบิกคลังใน / ก่อนวันนับ
+  const substockAnomalies = [];
+
+  // Pre-index receipts & transfers dated before countDate
+  const preCountReceiptsByCode = new Map();
+  for (const r of allReceipts) {
+    const rDate = toLocalIsoDate(r.receivedate) || '';
+    if (!rDate || rDate < S) continue;
+    for (const ri of (r.items || [])) {
+      const code = String(ri.drugcode || '').trim();
+      const cnt = counts[code];
+      const cDate = cnt?.countDate ? toLocalIsoDate(cnt.countDate) : null;
+      if (cDate && cDate > S && rDate < cDate) {
+        const arr = preCountReceiptsByCode.get(code) || [];
+        arr.push({ receiveno: r.receiveno, date: rDate, amount: itemDispenseUnits(ri) });
+        preCountReceiptsByCode.set(code, arr);
+      }
+    }
+  }
+  const preCountTransfersByCode = new Map();
+  for (const t of allTransfers) {
+    const code = String(t.drugcode || '').trim();
+    const tDate = toLocalIsoDate(t.date) || '';
+    const cnt = counts[code];
+    const cDate = cnt?.countDate ? toLocalIsoDate(cnt.countDate) : null;
+    if (cDate && cDate > S && tDate && tDate >= S && tDate < cDate) {
+      const arr = preCountTransfersByCode.get(code) || [];
+      arr.push({ transferNo: t.transferNo || '', date: tDate, amount: Number(t.amount) || 0 });
+      preCountTransfersByCode.set(code, arr);
+    }
+  }
+
+  for (const it of items) {
+    const code = String(it.drugcode);
+    const dtype = String(it.drugtype || '');
+    const mainUnit = it.mainStoreUnit || it.drugunit || 'หน่วย';
+    const counterUnit = it.counterUnit || it.drugunit || 'หน่วย';
+    const factor = Number(it.conversionFactor) > 1 ? Number(it.conversionFactor) : 1;
+
+    // ข. & ค. ตรวจสอบ Lot คงเหลือในคลังยาใน
+    if ((Number(it.mainStoreBalance) || 0) > 0) {
+      for (const lot of (it.mainStoreLots || [])) {
+        const rem = Number(lot.remaining) || 0;
+        if (rem <= 0) continue;
+        const exp = lot.dateexpire && lot.dateexpire !== 'ไม่ระบุ' ? toLocalIsoDate(lot.dateexpire) : null;
+        if (!exp) {
+          missingExpiry.push({
+            drugcode: code,
+            drugname: it.drugname,
+            drugtype: dtype,
+            drugtypeShortName: it.drugtypeShortName,
+            lotno: lot.lotno || 'LOT-AUTO',
+            remaining: rem,
+            unit: mainUnit,
+            source: lot.source || 'ยอดยกมา/รับเข้า'
+          });
+        } else if (exp < today) {
+          expiredWithStock.push({
+            drugcode: code,
+            drugname: it.drugname,
+            drugtype: dtype,
+            drugtypeShortName: it.drugtypeShortName,
+            lotno: lot.lotno || 'N/A',
+            dateexpire: exp,
+            overdueDays: Math.max(1, getDaysDiff(today, exp)),
+            remaining: rem,
+            unit: mainUnit,
+            source: lot.source || 'ยอดยกมา/รับเข้า',
+            isBudExpired: false
+          });
+        }
+      }
+    }
+    if (it.openedBottle?.isBudExpired) {
+      expiredWithStock.push({
+        drugcode: code,
+        drugname: `${it.drugname} (ขวดเปิดเกิน ${it.openedBottle.budDays} วัน)`,
+        drugtype: dtype,
+        drugtypeShortName: it.drugtypeShortName,
+        lotno: it.openedBottle.lotno || 'N/A',
+        dateexpire: it.openedBottle.budExpireDate || today,
+        overdueDays: Math.max(1, Math.abs(Number(it.openedBottle.daysUntilBud) || 0)),
+        remaining: Number(it.openedBottle.amount) || 1,
+        unit: mainUnit,
+        source: `เปิดขวดวันที่ ${it.openedBottle.openedDate || '-'}`,
+        isBudExpired: true
+      });
+    }
+
+    // ง. & จ. ตรวจสอบเฉพาะกลุ่มยาและเวชภัณฑ์จริง
+    if (INVENTORY_DRUG_TYPES.has(dtype)) {
+      const bf = Number(it.broughtForward) || 0;
+      const rec = Number(it.totalReceived) || 0;
+      const adjIn = Number(it.adjustedIn) || 0;
+      const adjOut = Number(it.adjustedOut) || 0;
+      const disp = Number(it.totalDispensed) || 0;
+      const avail = (bf + rec + adjIn - adjOut) * factor;
+
+      if (disp > 0 && bf === 0 && rec === 0 && adjIn === 0) {
+        dispensedNoStock.push({
+          drugcode: code,
+          drugname: it.drugname,
+          drugtype: dtype,
+          drugtypeShortName: it.drugtypeShortName,
+          totalDispensed: disp,
+          unit: it.drugunit || 'หน่วย',
+          lastDispenseDate: it.lastDispenseDate || null,
+          isFloorStock: Boolean(it.isFloorStock)
+        });
+      } else if (!it.isFloorStock && avail > 0 && disp > avail) {
+        dispensedExceedsStock.push({
+          drugcode: code,
+          drugname: it.drugname,
+          drugtype: dtype,
+          drugtypeShortName: it.drugtypeShortName,
+          broughtForward: bf,
+          totalReceived: rec,
+          conversionFactor: factor,
+          totalAvailable: avail,
+          totalDispensed: disp,
+          shortage: avail - disp,
+          mainStoreBalance: Number(it.mainStoreBalance) || 0,
+          counterBalance: Number(it.counterBalance) || 0,
+          mainStoreUnit: mainUnit,
+          counterUnit
+        });
+      }
+    }
+
+    // ฉ. ยอดคลังใน / เคาน์เตอร์ติดลบ หรือความคลาดเคลื่อนจากการเบิกคลังใน
+    if ((Number(it.mainStoreBalance) || 0) < 0) {
+      substockAnomalies.push({
+        drugcode: code,
+        drugname: it.drugname,
+        drugtype: dtype,
+        drugtypeShortName: it.drugtypeShortName,
+        anomalyType: 'NEGATIVE_MAIN_STORE',
+        severity: 'critical',
+        title: 'คลังยาในติดลบ',
+        detail: `ยอดยกมา+รับเข้า น้อยกว่ายอดเบิกไปเคาน์เตอร์ (คงเหลือคลังใน ${it.mainStoreBalance.toLocaleString()} ${mainUnit})`,
+        mainStoreBalance: Number(it.mainStoreBalance) || 0,
+        counterBalance: Number(it.counterBalance) || 0,
+        totalTransferredToCounter: Number(it.totalTransferredToCounter) || 0,
+        dispensedFromCounter: Number(it.dispensedFromCounter) || 0,
+        firstSubstockDate: it.firstSubstockDate || null,
+        sameDayDispensed: 0,
+        unit: mainUnit
+      });
+    }
+    if (!it.isFloorStock && it.hasSubstockTransfers && (Number(it.counterBalance) || 0) < 0) {
+      substockAnomalies.push({
+        drugcode: code,
+        drugname: it.drugname,
+        drugtype: dtype,
+        drugtypeShortName: it.drugtypeShortName,
+        anomalyType: 'NEGATIVE_COUNTER',
+        severity: 'critical',
+        title: 'หน้าเคาน์เตอร์ติดลบ',
+        detail: `จ่าย JHCIS (${(it.dispensedFromCounter || 0).toLocaleString()}) มากกว่ายอดเบิกมาเคาน์เตอร์ (${((it.totalTransferredToCounter || 0) * factor).toLocaleString()})`,
+        mainStoreBalance: Number(it.mainStoreBalance) || 0,
+        counterBalance: Number(it.counterBalance) || 0,
+        totalTransferredToCounter: Number(it.totalTransferredToCounter) || 0,
+        dispensedFromCounter: Number(it.dispensedFromCounter) || 0,
+        firstSubstockDate: it.firstSubstockDate || null,
+        sameDayDispensed: 0,
+        unit: counterUnit
+      });
+    }
+    if (!it.isFloorStock && it.hasSubstockTransfers && !it.excludeFirstDayDispense && it.firstSubstockDate) {
+      const sameDayDisp = Number(dispenseMap[code]?.[it.firstSubstockDate]) || 0;
+      if (sameDayDisp > 0) {
+        substockAnomalies.push({
+          drugcode: code,
+          drugname: it.drugname,
+          drugtype: dtype,
+          drugtypeShortName: it.drugtypeShortName,
+          anomalyType: 'SAME_DAY_DISPENSE_RISK',
+          severity: 'warning',
+          title: 'มีจ่ายยาวันเดียวกับวันเบิกครั้งแรก',
+          detail: `วันที่เบิกครั้งแรก ${it.firstSubstockDate} มีการจ่าย JHCIS ${sameDayDisp.toLocaleString()} ${counterUnit} — หากเป็นยาเก่าหน้าเคาน์เตอร์ ให้ติ๊ก "ไม่หักยอดจ่ายยาเก่าในวันที่เบิก"`,
+          mainStoreBalance: Number(it.mainStoreBalance) || 0,
+          counterBalance: Number(it.counterBalance) || 0,
+          totalTransferredToCounter: Number(it.totalTransferredToCounter) || 0,
+          dispensedFromCounter: Number(it.dispensedFromCounter) || 0,
+          firstSubstockDate: it.firstSubstockDate,
+          sameDayDispensed: sameDayDisp,
+          unit: counterUnit
+        });
+      }
+    }
+    const preRecs = preCountReceiptsByCode.get(code) || [];
+    const preTrans = preCountTransfersByCode.get(code) || [];
+    if (preRecs.length > 0 || preTrans.length > 0) {
+      const cntDate = counts[code]?.countDate || '';
+      const recSum = preRecs.reduce((s, x) => s + x.amount, 0);
+      const trSum = preTrans.reduce((s, x) => s + x.amount, 0);
+      const parts = [];
+      if (preRecs.length > 0) parts.push(`ใบรับเข้า ${preRecs.length} รายการ (+${recSum.toLocaleString()})`);
+      if (preTrans.length > 0) parts.push(`ใบเบิกคลังใน ${preTrans.length} รายการ (-${trSum.toLocaleString()})`);
+      substockAnomalies.push({
+        drugcode: code,
+        drugname: it.drugname,
+        drugtype: dtype,
+        drugtypeShortName: it.drugtypeShortName,
+        anomalyType: 'PRE_COUNT_EXCLUDED',
+        severity: 'warning',
+        title: 'มีรายการก่อนวันตรวจนับ (ไม่ถูกคำนวณ)',
+        detail: `พบ${parts.join(' และ ')} ก่อนวันที่ตรวจนับ ${cntDate} ระบบจึงไม่นำมาบวกลบใน Stock Card`,
+        mainStoreBalance: Number(it.mainStoreBalance) || 0,
+        counterBalance: Number(it.counterBalance) || 0,
+        totalTransferredToCounter: Number(it.totalTransferredToCounter) || 0,
+        dispensedFromCounter: Number(it.dispensedFromCounter) || 0,
+        firstSubstockDate: it.firstSubstockDate || null,
+        sameDayDispensed: 0,
+        unit: mainUnit
+      });
+    }
+  }
+
+  expiredWithStock.sort((a, b) => b.overdueDays - a.overdueDays || b.remaining - a.remaining);
+  missingExpiry.sort((a, b) => b.remaining - a.remaining);
+  dispensedExceedsStock.sort((a, b) => a.shortage - b.shortage);
+  dispensedNoStock.sort((a, b) => b.totalDispensed - a.totalDispensed);
+  substockAnomalies.sort((a, b) => (a.severity !== b.severity ? (a.severity === 'critical' ? -1 : 1) : a.drugname.localeCompare(b.drugname)));
+
+  const countsByCat = {
+    jhcisOutliers: jhcisOutliers.length,
+    expiredWithStock: expiredWithStock.length,
+    missingExpiry: missingExpiry.length,
+    dispensedExceedsStock: dispensedExceedsStock.length,
+    dispensedNoStock: dispensedNoStock.length,
+    substockAnomalies: substockAnomalies.length
+  };
+  const totalIssues = Object.values(countsByCat).reduce((s, n) => s + n, 0);
+  const criticalCount =
+    jhcisOutliers.filter(x => x.severity === 'critical').length +
+    expiredWithStock.length +
+    substockAnomalies.filter(x => x.severity === 'critical').length;
+  const warningCount = Math.max(0, totalIssues - criticalCount);
+
+  return {
+    generatedAt: new Date().toISOString(),
+    dateRange: { startDate: S, endDate: E },
+    fiscalYear: fy,
+    totalActiveDrugs: items.length,
+    summary: {
+      totalIssues,
+      criticalCount,
+      warningCount,
+      counts: countsByCat
+    },
+    categories: {
+      jhcisOutliers,
+      expiredWithStock,
+      missingExpiry,
+      dispensedExceedsStock,
+      dispensedNoStock,
+      substockAnomalies
+    }
+  };
+}
+
+async function exportStockHealthAuditExcel(options = {}) {
+  const XLSX = require('xlsx');
+  const audit = await getStockHealthAudit(options);
+  const wb = XLSX.utils.book_new();
+
+  const summaryRows = [
+    { 'หมวดการตรวจสอบ': 'ก. ผิดปกติในการคีย์จ่ายยาใน JHCIS', 'จำนวนรายการ': audit.summary.counts.jhcisOutliers, 'คำแนะนำ': 'ตรวจสอบ visitno ในโปรแกรม JHCIS ว่าคีย์จำนวนจ่ายผิดหรือนัดยาวจริง' },
+    { 'หมวดการตรวจสอบ': 'ข. ยาหมดอายุที่ยังมีคงเหลือในระบบ', 'จำนวนรายการ': audit.summary.counts.expiredWithStock, 'คำแนะนำ': 'ตรวจของจริงในคลังและบันทึกตัดจำหน่าย' },
+    { 'หมวดการตรวจสอบ': 'ค. ยามียอดคงเหลือแต่ไม่ระบุวันหมดอายุ', 'จำนวนรายการ': audit.summary.counts.missingExpiry, 'คำแนะนำ': 'กรอกวันหมดอายุ (Exp) ในเมนูตรวจนับสต็อกยกมาเพื่อให้ FEFO ทำงานครบ' },
+    { 'หมวดการตรวจสอบ': 'ง. ยาที่จ่าย JHCIS เกินยอดยกมา + รับเข้า', 'จำนวนรายการ': audit.summary.counts.dispensedExceedsStock, 'คำแนะนำ': 'ตรวจว่านำเข้าใบรับยาครบหรือมียาเก่าหน้าเคาน์เตอร์ก่อนวันเบิก' },
+    { 'หมวดการตรวจสอบ': 'จ. จ่าย JHCIS แต่ยังไม่มียอดยกมา/รับเข้า', 'จำนวนรายการ': audit.summary.counts.dispensedNoStock, 'คำแนะนำ': 'นับยอดยกมาหรือตรวจสอบการผูกรหัสยาใน Excel ใบรับยา' },
+    { 'หมวดการตรวจสอบ': 'ฉ. คลังใน/เคาน์เตอร์ติดลบ หรือคลาดเคลื่อนวันเบิก', 'จำนวนรายการ': audit.summary.counts.substockAnomalies, 'คำแนะนำ': 'ตรวจสอบวันเบิก วันตรวจนับ หรือติ๊กไม่หักยอดจ่ายยาเก่าวันเบิก' }
+  ];
+  const wsSum = XLSX.utils.json_to_sheet(summaryRows);
+  wsSum['!cols'] = [{ wch: 44 }, { wch: 16 }, { wch: 62 }];
+  XLSX.utils.book_append_sheet(wb, wsSum, 'สรุปภาพรวม');
+
+  const addSheet = (name, rows, widths) => {
+    const ws = XLSX.utils.json_to_sheet(rows.length > 0 ? rows : [{ 'สถานะ': 'ไม่พบความผิดปกติในหมวดนี้' }]);
+    ws['!cols'] = widths.map(wch => ({ wch }));
+    XLSX.utils.book_append_sheet(wb, ws, name);
+  };
+
+  addSheet('ก_คีย์จ่ายJHCIS', audit.categories.jhcisOutliers.map(r => ({
+    'ระดับ': r.severity === 'critical' ? 'สำคัญมาก' : 'ควรตรวจ',
+    'รหัสยา': r.drugcode,
+    'ชื่อยา': r.drugname,
+    'ประเภท': r.drugtypeShortName,
+    'วันที่รับบริการ': r.visitdate,
+    'Visit No': r.visitno,
+    'จำนวนจ่าย': r.unit,
+    'หน่วย': r.drugunit,
+    'สาเหตุที่ตรวจพบ': r.reason
+  })), [12, 24, 34, 16, 15, 12, 12, 10, 44]);
+
+  addSheet('ข_ยาหมดอายุ', audit.categories.expiredWithStock.map(r => ({
+    'รหัสยา': r.drugcode,
+    'ชื่อยา': r.drugname,
+    'ประเภท': r.drugtypeShortName,
+    'เลข Lot': r.lotno,
+    'วันหมดอายุ/BUD': r.dateexpire,
+    'เลยกำหนด (วัน)': r.overdueDays,
+    'คงเหลือ': r.remaining,
+    'หน่วย': r.unit,
+    'แหล่งที่มา': r.source
+  })), [24, 36, 16, 16, 16, 14, 12, 10, 24]);
+
+  addSheet('ค_ไม่ระบุExp', audit.categories.missingExpiry.map(r => ({
+    'รหัสยา': r.drugcode,
+    'ชื่อยา': r.drugname,
+    'ประเภท': r.drugtypeShortName,
+    'เลข Lot': r.lotno,
+    'คงเหลือ': r.remaining,
+    'หน่วย': r.unit,
+    'แหล่งที่มา': r.source
+  })), [24, 36, 16, 16, 12, 10, 24]);
+
+  addSheet('ง_จ่ายเกินสต็อก', audit.categories.dispensedExceedsStock.map(r => ({
+    'รหัสยา': r.drugcode,
+    'ชื่อยา': r.drugname,
+    'ประเภท': r.drugtypeShortName,
+    'ยอดยกมา': r.broughtForward,
+    'รับเข้า': r.totalReceived,
+    'อัตราแปลง': r.conversionFactor,
+    'รวมมีในระบบ (หน่วยจ่าย)': r.totalAvailable,
+    'จ่าย JHCIS': r.totalDispensed,
+    'ส่วนต่าง': r.shortage,
+    'หน่วยจ่าย': r.counterUnit
+  })), [24, 36, 16, 12, 12, 12, 22, 14, 12, 12]);
+
+  addSheet('จ_จ่ายไม่มีสต็อก', audit.categories.dispensedNoStock.map(r => ({
+    'รหัสยา': r.drugcode,
+    'ชื่อยา': r.drugname,
+    'ประเภท': r.drugtypeShortName,
+    'จ่าย JHCIS รวม': r.totalDispensed,
+    'หน่วย': r.unit,
+    'วันที่จ่ายล่าสุด': r.lastDispenseDate || '-'
+  })), [24, 38, 16, 16, 12, 16]);
+
+  addSheet('ฉ_คลังใน_เคาน์เตอร์', audit.categories.substockAnomalies.map(r => ({
+    'ระดับ': r.severity === 'critical' ? 'สำคัญมาก' : 'ควรตรวจ',
+    'รหัสยา': r.drugcode,
+    'ชื่อยา': r.drugname,
+    'ประเภท': r.drugtypeShortName,
+    'หัวข้อ': r.title,
+    'รายละเอียด': r.detail,
+    'คลังใน': r.mainStoreBalance,
+    'เคาน์เตอร์': r.counterBalance,
+    'หน่วย': r.unit
+  })), [12, 24, 34, 16, 26, 56, 12, 12, 12]);
+
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
 module.exports = {
   getDrugStockSummary,
   getStockCareSummary: getDrugStockSummary,
   getStockAlertsSummary,
+  getStockHealthAudit,
+  exportStockHealthAuditExcel,
   getStockCardDetail,
   getDrugSubstockInfo,
   getDrugDispensingHistory,

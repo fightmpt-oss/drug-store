@@ -1209,6 +1209,37 @@ async function run() {
     `firstDate=${excHybrid.firstSubstockDate}, excl=${excHybrid.excludeFirstDayDispense}, before=${excHybrid.dispensedBeforeTransfer}, fromCounter=${excHybrid.dispensedFromCounter}`
   );
 
+  // ---------- 16k. LOT TRACE EXCLUDE SAME-DAY & STOCK HEALTH AUDIT ----------
+  const excDispRes = await api('GET', '/api/stock/dispensing/0002?startDate=2025-10-01&endDate=2026-09-30', null, TOKEN);
+  const excDispItems = excDispRes.data?.data?.items || [];
+  const sameDayVisit = excDispItems.find(it => it.dispensedate === '2026-06-15');
+  log('LOT TRACE EXCLUDE SAME-DAY: ประวัติจ่ายยาผู้ป่วยวันเบิก (2026-06-15) ติดป้ายเป็น PRE_TRANSFER_COUNTER',
+    excDispRes.status === 200 &&
+    excDispRes.data?.data?.substockSummary?.excludeFirstDayDispense === true &&
+    Boolean(sameDayVisit) &&
+    sameDayVisit.lotSource === 'PRE_TRANSFER_COUNTER',
+    `sameDayLotSource=${sameDayVisit?.lotSource}, excl=${excDispRes.data?.data?.substockSummary?.excludeFirstDayDispense}`
+  );
+
+  const auditRes = await api('GET', '/api/stock/audit-health', null, TOKEN);
+  const auditCats = auditRes.data?.data?.categories || {};
+  const auditCounts = auditRes.data?.data?.summary?.counts || {};
+  const hasAllAuditCats = ['jhcisOutliers', 'expiredWithStock', 'missingExpiry', 'dispensedExceedsStock', 'dispensedNoStock', 'substockAnomalies']
+    .every(k => Array.isArray(auditCats[k]) && typeof auditCounts[k] === 'number');
+  log('STOCK HEALTH AUDIT: GET /api/stock/audit-health ตอบกลับครบทั้ง 6 หมวด',
+    auditRes.status === 200 && auditRes.data?.success === true && hasAllAuditCats,
+    `status=${auditRes.status}, totalIssues=${auditRes.data?.data?.summary?.totalIssues}`
+  );
+
+  const auditXlsxRes = await fetch(`${BASE}/api/stock/audit-health/export-excel`, {
+    headers: { Authorization: `Bearer ${TOKEN}` }
+  });
+  const auditXlsxBuf = Buffer.from(await auditXlsxRes.arrayBuffer());
+  log('STOCK HEALTH AUDIT EXPORT: GET /api/stock/audit-health/export-excel ส่งไฟล์ .xlsx ถูกต้อง',
+    auditXlsxRes.status === 200 && auditXlsxBuf.length > 100 && auditXlsxBuf[0] === 0x50 && auditXlsxBuf[1] === 0x4b,
+    `status=${auditXlsxRes.status}, bytes=${auditXlsxBuf.length}`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });

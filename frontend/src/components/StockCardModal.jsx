@@ -133,7 +133,7 @@ export default function StockCardModal({ drugcode, onClose, initialDateRange, on
   const activeBalance = data
     ? (cardMode === 'main_store'
         ? (data.hybridSummary?.mainStoreBalance ?? data.currentBalance)
-        : (data.hybridSummary?.totalPcuBalance ?? data.currentBalance))
+        : (data.hybridSummary?.trackedPcuBalance ?? data.hybridSummary?.totalPcuBalance ?? data.currentBalance))
     : 0;
 
   return (
@@ -599,13 +599,18 @@ export default function StockCardModal({ drugcode, onClose, initialDateRange, on
                     <div className={`p-2.5 rounded-xl border ${cardMode === 'total_pcu' ? 'bg-slate-100 border-slate-400 ring-1 ring-slate-400' : 'bg-white border-slate-200'}`}>
                       <div className="text-[11px] font-bold text-slate-700">🏥 3. คงเหลือรวมทั้ง รพ.สต.</div>
                       <div className="text-base sm:text-lg font-black text-slate-900 font-mono mt-0.5">
-                        {Number(cardMode === 'main_store' ? (data.hybridSummary.trackedPcuBalance ?? data.hybridSummary.totalPcuBalance ?? 0) : (data.hybridSummary.totalPcuBalance || 0)).toLocaleString()} <span className="text-xs font-normal">{isFloorStock ? mainUnit : counterUnit}</span>
+                        {Number(data.hybridSummary.trackedPcuBalance ?? data.hybridSummary.totalPcuBalance ?? 0).toLocaleString()} <span className="text-xs font-normal">{isFloorStock ? mainUnit : counterUnit}</span>
                       </div>
                       <div className="text-[10px] text-slate-500">
                         {isFloorStock
                           ? `คลังยาใน (${Number(data.hybridSummary.mainStoreBalance || 0).toLocaleString()} ${mainUnit}) • ใช้ร่วมใน${floorStock?.department || 'จุดบริการ'} (JHCIS ${Number(data.hybridSummary.totalDispensed || 0).toLocaleString()} ครั้ง)`
                           : <>คลังยาใน ({Number(data.hybridSummary.mainStoreBalance || 0).toLocaleString()} {mainUnit}){data.hybridSummary.hasSubstockTransfers ? ` + เคาน์เตอร์ (${Number(data.hybridSummary.counterBalance || 0).toLocaleString()} ${counterUnit})` : ' • ยอดจ่ายก่อนเบิกมาจากยาเก่าเคาน์เตอร์'}</>}
                       </div>
+                      {!isFloorStock && cardMode === 'total_pcu' && Number(data.hybridSummary.dispensedBeforeTransfer || 0) > 0 && (
+                        <div className="text-[10px] text-amber-700 mt-0.5">
+                          (รวมยอดจ่ายยาเก่าก่อนเบิกคลังใน: {Number(data.hybridSummary.dispensedBeforeTransfer).toLocaleString()} {counterUnit} • ยอดบัญชีคุมดิบ {Number(data.hybridSummary.totalPcuBalance || 0).toLocaleString()})
+                        </div>
+                      )}
                     </div>
                   </div>
                 )}

@@ -18,6 +18,7 @@ import {
   X,
   Sparkles,
   ShieldAlert,
+  FileSearch,
   QrCode
 } from 'lucide-react';
 
@@ -56,6 +57,14 @@ export default function Sidebar({
       icon: ShieldAlert,
       desc: 'เตือนความเสี่ยง AKI ร่วมกัน 3 กลุ่ม',
       badge: safetyAlertCount > 0 ? safetyAlertCount : null
+    },
+    { 
+      id: 'stock-audit', 
+      label: 'ตรวจความผิดปกติสต็อก', 
+      tag: 'Audit',
+      shortLabel: 'ตรวจสต็อก', 
+      icon: FileSearch,
+      desc: 'ตรวจยอดผิดปกติ JHCIS & คลังยา'
     },
     { 
       id: 'initial-count', 

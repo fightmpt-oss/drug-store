@@ -10,6 +10,8 @@ const {
 const {
   getStockCareSummary,
   getStockAlertsSummary,
+  getStockHealthAudit,
+  exportStockHealthAuditExcel,
   getStockCardDetail,
   getDrugSubstockInfo,
   getDrugDispensingHistory,
@@ -103,6 +105,41 @@ router.get('/alerts', async (req, res) => {
   try {
     const alerts = await getStockAlertsSummary();
     res.json({ success: true, data: alerts });
+  } catch (err) {
+    const status = err.status || 500;
+    res.status(status).json({ success: false, code: err.code, message: err.message });
+  }
+});
+
+// Stock Health Audit (ตรวจความผิดปกติของสต็อก & การคีย์จ่ายใน JHCIS ทั้งระบบ)
+router.get('/audit-health', async (req, res) => {
+  try {
+    const { startDate, endDate, drugTypeFilter } = req.query;
+    const data = await getStockHealthAudit({
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      drugTypeFilter: drugTypeFilter || 'all'
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    const status = err.status || 500;
+    res.status(status).json({ success: false, code: err.code, message: err.message });
+  }
+});
+
+router.get('/audit-health/export-excel', async (req, res) => {
+  try {
+    const { startDate, endDate, drugTypeFilter } = req.query;
+    const buffer = await exportStockHealthAuditExcel({
+      startDate: startDate || undefined,
+      endDate: endDate || undefined,
+      drugTypeFilter: drugTypeFilter || 'all'
+    });
+    const d = new Date();
+    const fname = `Stock_Health_Audit_${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}.xlsx`;
+    res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    res.setHeader('Content-Disposition', `attachment; filename="${fname}"`);
+    res.send(buffer);
   } catch (err) {
     const status = err.status || 500;
     res.status(status).json({ success: false, code: err.code, message: err.message });
