@@ -379,13 +379,57 @@ router.post('/drug-settings/:drugcode', async (req, res) => {
 // ระบบสแกน QR Code เบิกยาจากคลังยาในไปจุดจ่ายยาหน้าเคาน์เตอร์ (Hybrid 2-Tier Sub-Stock)
 // ==========================================
 
+// 0. นโยบายวันเปิดคลังยาใน (อนุญาตให้ลงเบิกเฉพาะวันที่กำหนด เช่น ทุกวันจันทร์)
+const THAI_WEEKDAYS = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+
+function getLocalTodayIso() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getIsoWeekday(isoStr) {
+  if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoStr).trim())) return null;
+  const [y, m, d] = String(isoStr).trim().split('-').map(Number);
+  const dt = new Date(y, m - 1, d);
+  if (isNaN(dt.getTime())) return null;
+  return dt.getDay();
+}
+
+function findLatestAllowedIso(allowedDays, fromIso = getLocalTodayIso()) {
+  const valid = Array.isArray(allowedDays) && allowedDays.length > 0 ? allowedDays : [1];
+  const [y, m, d] = fromIso.split('-').map(Number);
+  const base = new Date(y, m - 1, d);
+  for (let i = 0; i < 8; i++) {
+    const cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
+    if (valid.includes(cand.getDay())) {
+      return `${cand.getFullYear()}-${String(cand.getMonth() + 1).padStart(2, '0')}-${String(cand.getDate()).padStart(2, '0')}`;
+    }
+  }
+  return fromIso;
+}
+
+function getSubstockWithdrawalPolicy() {
+  const cfg = getConfig() || {};
+  const lockDaysEnabled = cfg.substockLockDaysEnabled !== false;
+  const allowedDays = Array.isArray(cfg.substockAllowedDays) && cfg.substockAllowedDays.length > 0
+    ? Array.from(new Set(cfg.substockAllowedDays.map(Number).filter(n => Number.isInteger(n) && n >= 0 && n <= 6))).sort((a, b) => a - b)
+    : [1];
+  const allowedDayNames = allowedDays.map(n => THAI_WEEKDAYS[n]);
+  const latestAllowedDate = findLatestAllowedIso(allowedDays);
+  return { lockDaysEnabled, allowedDays, allowedDayNames, latestAllowedDate };
+}
+
+router.get('/substock/policy', (req, res) => {
+  res.json({ success: true, data: getSubstockWithdrawalPolicy() });
+});
+
 // 1. สแกน QR Code หรือค้นหารหัสยาเพื่อดูจำนวนคงเหลือในคลังยาใน แยกตาม Lot/Exp
 router.get('/substock/drug/:code', async (req, res) => {
   try {
     const { code } = req.params;
     const { startDate, endDate } = req.query;
     const info = await getDrugSubstockInfo(decodeURIComponent(code), startDate, endDate);
-    res.json({ success: true, data: info });
+    res.json({ success: true, data: { ...info, withdrawalPolicy: getSubstockWithdrawalPolicy() } });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });
   }
@@ -420,11 +464,27 @@ router.post('/substock/transfer', async (req, res) => {
     }
 
     const { startDate: fyStart, endDate: fyEnd } = fiscalRangeForDate(date);
+    const reqDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? date.trim() : '';
+    const effectiveDate = reqDate || getLocalTodayIso();
+    const policy = getSubstockWithdrawalPolicy();
+    const reqDow = getIsoWeekday(effectiveDate);
+    if (policy.lockDaysEnabled && policy.allowedDays.length > 0 && reqDow !== null && !policy.allowedDays.includes(reqDow)) {
+      return res.status(400).json({
+        success: false,
+        code: 'WITHDRAWAL_DAY_LOCKED',
+        allowedDays: policy.allowedDays,
+        allowedDayNames: policy.allowedDayNames,
+        requestedDate: effectiveDate,
+        requestedDay: reqDow,
+        latestAllowedDate: policy.latestAllowedDate,
+        message: `คลังยาในเปิดให้ลงเบิกเฉพาะวัน${policy.allowedDayNames.join(', ')}เท่านั้น (วันที่ ${effectiveDate} เป็นวัน${THAI_WEEKDAYS[reqDow]} กรุณาเลือกวัน${policy.allowedDayNames.join('/')} เช่น ${policy.latestAllowedDate})`
+      });
+    }
+
     const currentInfo = await getDrugSubstockInfo(drugcode, fyStart, fyEnd);
 
     // ป้องกันการบันทึกเบิกย้อนหลังก่อนวันตรวจนับสต็อกยกมา (เพราะสูตร Stock Card ไม่หักรายการก่อนวันนับ จะทำให้เลขไม่ลด)
     const minDate = currentInfo?.activityFrom || currentInfo?.dateRange?.activityFrom || currentInfo?.countDate || '';
-    const reqDate = typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date.trim()) ? date.trim() : '';
     if (reqDate && minDate && reqDate < minDate) {
       return res.status(400).json({
         success: false,

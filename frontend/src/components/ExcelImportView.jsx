@@ -21,7 +21,8 @@ import {
   X,
   Layers,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  Pencil
 } from 'lucide-react';
 import { api } from '../services/api';
 
@@ -39,6 +40,10 @@ export default function ExcelImportView({ onImportSuccess }) {
   // Saved receipts & document folder info
   const [recentReceipts, setRecentReceipts] = useState([]);
   const [expandedReceiptNo, setExpandedReceiptNo] = useState(null);
+  const [editingReceiptKey, setEditingReceiptKey] = useState(null);
+  const [editItemForm, setEditItemForm] = useState({ lotno: '', dateexpire: '', amount: '', costprice: '' });
+  const [savingReceiptEdit, setSavingReceiptEdit] = useState(false);
+  const [deletingReceiptNo, setDeletingReceiptNo] = useState(null);
   const [savedFilesInfo, setSavedFilesInfo] = useState({ folderPath: '', files: [] });
   const [deletingFileKey, setDeletingFileKey] = useState(null);
   const isAdmin = (() => {
@@ -70,6 +75,61 @@ export default function ExcelImportView({ onImportSuccess }) {
       setError(err.message || 'เกิดข้อผิดพลาดในการลบไฟล์เอกสาร');
     } finally {
       setDeletingFileKey(null);
+    }
+  };
+
+  const handleStartEditReceiptItem = (receiveno, idx, item) => {
+    setEditingReceiptKey(`${receiveno}::${idx}`);
+    setEditItemForm({
+      lotno: item.lotno || '',
+      dateexpire: item.dateexpire || '',
+      amount: String(item.amount ?? 0),
+      costprice: String(item.costprice ?? 0)
+    });
+  };
+
+  const handleSaveReceiptItem = async (receiveno, idx) => {
+    setSavingReceiptEdit(true);
+    setError(null);
+    try {
+      const res = await api.updateReceiptItem(receiveno, idx, {
+        lotno: editItemForm.lotno.trim(),
+        dateexpire: editItemForm.dateexpire.trim(),
+        amount: Number(editItemForm.amount) || 0,
+        costprice: Number(editItemForm.costprice) || 0
+      });
+      if (res.success) {
+        setEditingReceiptKey(null);
+        await loadReceiptsAndFiles();
+      } else {
+        setError(res.message || 'ไม่สามารถแก้ไขรายการใบรับยาได้');
+      }
+    } catch (err) {
+      setError(err.message || 'เกิดข้อผิดพลาดในการแก้ไขรายการใบรับยา');
+    } finally {
+      setSavingReceiptEdit(false);
+    }
+  };
+
+  const handleDeleteReceipt = async (receiveno) => {
+    if (!isAdmin || !receiveno) return;
+    if (!window.confirm(`ยืนยันลบใบรับยาเลขที่ "${receiveno}" ออกจากระบบหรือไม่?\n\n⚠️ ยอดรับเข้าจากใบรับนี้จะถูกนำออกจาก Stock Card ทันที`)) {
+      return;
+    }
+    setDeletingReceiptNo(receiveno);
+    setError(null);
+    try {
+      const res = await api.deleteReceipt(receiveno);
+      if (res.success) {
+        if (expandedReceiptNo === receiveno) setExpandedReceiptNo(null);
+        await loadReceiptsAndFiles();
+      } else {
+        setError(res.message || 'ไม่สามารถลบใบรับยาได้');
+      }
+    } catch (err) {
+      setError(err.message || 'เกิดข้อผิดพลาดในการลบใบรับยา');
+    } finally {
+      setDeletingReceiptNo(null);
     }
   };
 
@@ -1511,15 +1571,28 @@ export default function ExcelImportView({ onImportSuccess }) {
                             <td className="py-2 px-3 text-right font-mono text-slate-700">{items.length}</td>
                             <td className="py-2 px-3 text-right font-mono font-semibold text-emerald-700">{totalQty.toLocaleString()}</td>
                             <td className="py-2 px-3 text-slate-600">{r.receiver || '-'}</td>
-                            <td className="py-2 px-3 text-center">
-                              <button
-                                type="button"
-                                onClick={() => setExpandedReceiptNo(isExpanded ? null : r.receiveno)}
-                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
-                              >
-                                {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                                <span>{isExpanded ? 'ซ่อน' : 'ดูรายการ'}</span>
-                              </button>
+                            <td className="py-2 px-3 text-center whitespace-nowrap">
+                              <div className="inline-flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setExpandedReceiptNo(isExpanded ? null : r.receiveno)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 text-[11px] font-semibold cursor-pointer"
+                                >
+                                  {isExpanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                                  <span>{isExpanded ? 'ซ่อน' : 'ดู/แก้ไข'}</span>
+                                </button>
+                                {isAdmin && (
+                                  <button
+                                    type="button"
+                                    disabled={deletingReceiptNo === r.receiveno}
+                                    onClick={() => handleDeleteReceipt(r.receiveno)}
+                                    className="inline-flex items-center p-1.5 rounded-lg border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 cursor-pointer disabled:opacity-50"
+                                    title={`ลบใบรับยา ${r.receiveno}`}
+                                  >
+                                    <Trash2 className="w-3.5 h-3.5" />
+                                  </button>
+                                )}
+                              </div>
                             </td>
                           </tr>
                           {isExpanded && (
@@ -1540,19 +1613,96 @@ export default function ExcelImportView({ onImportSuccess }) {
                                         <th className="py-1.5 px-2.5">วันหมดอายุ</th>
                                         <th className="py-1.5 px-2.5 text-right">จำนวน</th>
                                         <th className="py-1.5 px-2.5 text-right">ทุน/หน่วย</th>
+                                        <th className="py-1.5 px-2.5 text-center">แก้ไข</th>
                                       </tr>
                                     </thead>
                                     <tbody className="divide-y divide-slate-100">
-                                      {items.map((it, idx) => (
-                                        <tr key={idx}>
-                                          <td className="py-1.5 px-2.5 font-mono text-slate-700">{it.drugcode}</td>
-                                          <td className="py-1.5 px-2.5 text-slate-800 font-medium">{it.drugname || '-'}</td>
-                                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{it.lotno || '-'}</td>
-                                          <td className="py-1.5 px-2.5 font-mono text-slate-600">{it.dateexpire || 'ไม่ระบุ'}</td>
-                                          <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-700">{Number(it.amount || 0).toLocaleString()}</td>
-                                          <td className="py-1.5 px-2.5 text-right font-mono text-slate-600">{Number(it.costprice || 0).toLocaleString()}</td>
-                                        </tr>
-                                      ))}
+                                      {items.map((it, idx) => {
+                                        const rowKey = `${r.receiveno}::${idx}`;
+                                        const isEditing = editingReceiptKey === rowKey;
+                                        return (
+                                          <tr key={idx} className={isEditing ? 'bg-amber-50/60' : ''}>
+                                            <td className="py-1.5 px-2.5 font-mono text-slate-700">{it.drugcode}</td>
+                                            <td className="py-1.5 px-2.5 text-slate-800 font-medium">{it.drugname || '-'}</td>
+                                            <td className="py-1.5 px-2.5 font-mono text-slate-600">
+                                              {isEditing ? (
+                                                <input
+                                                  type="text"
+                                                  value={editItemForm.lotno}
+                                                  onChange={(e) => setEditItemForm(f => ({ ...f, lotno: e.target.value }))}
+                                                  className="w-28 px-1.5 py-1 border border-amber-400 rounded bg-white text-[11px] font-mono"
+                                                />
+                                              ) : (it.lotno || '-')}
+                                            </td>
+                                            <td className="py-1.5 px-2.5 font-mono text-slate-600">
+                                              {isEditing ? (
+                                                <input
+                                                  type="date"
+                                                  value={editItemForm.dateexpire}
+                                                  onChange={(e) => setEditItemForm(f => ({ ...f, dateexpire: e.target.value }))}
+                                                  className="px-1.5 py-1 border border-amber-400 rounded bg-white text-[11px] font-mono"
+                                                />
+                                              ) : (it.dateexpire || 'ไม่ระบุ')}
+                                            </td>
+                                            <td className="py-1.5 px-2.5 text-right font-mono font-bold text-emerald-700">
+                                              {isEditing ? (
+                                                <input
+                                                  type="number"
+                                                  min="0"
+                                                  step="any"
+                                                  value={editItemForm.amount}
+                                                  onChange={(e) => setEditItemForm(f => ({ ...f, amount: e.target.value }))}
+                                                  className="w-20 px-1.5 py-1 border border-amber-400 rounded bg-white text-right text-[11px] font-mono"
+                                                />
+                                              ) : Number(it.amount || 0).toLocaleString()}
+                                            </td>
+                                            <td className="py-1.5 px-2.5 text-right font-mono text-slate-600">
+                                              {isEditing ? (
+                                                <input
+                                                  type="number"
+                                                  min="0"
+                                                  step="any"
+                                                  value={editItemForm.costprice}
+                                                  onChange={(e) => setEditItemForm(f => ({ ...f, costprice: e.target.value }))}
+                                                  className="w-20 px-1.5 py-1 border border-amber-400 rounded bg-white text-right text-[11px] font-mono"
+                                                />
+                                              ) : Number(it.costprice || 0).toLocaleString()}
+                                            </td>
+                                            <td className="py-1.5 px-2.5 text-center whitespace-nowrap">
+                                              {isEditing ? (
+                                                <div className="inline-flex items-center gap-1">
+                                                  <button
+                                                    type="button"
+                                                    disabled={savingReceiptEdit}
+                                                    onClick={() => handleSaveReceiptItem(r.receiveno, idx)}
+                                                    className="inline-flex items-center gap-0.5 px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-bold cursor-pointer disabled:opacity-50"
+                                                  >
+                                                    <Check className="w-3 h-3" />
+                                                    <span>บันทึก</span>
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => setEditingReceiptKey(null)}
+                                                    className="inline-flex items-center p-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-600 cursor-pointer"
+                                                  >
+                                                    <X className="w-3 h-3" />
+                                                  </button>
+                                                </div>
+                                              ) : (
+                                                <button
+                                                  type="button"
+                                                  onClick={() => handleStartEditReceiptItem(r.receiveno, idx, it)}
+                                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                                                  title="แก้ไข Lot / วันหมดอายุ / จำนวน / ทุน"
+                                                >
+                                                  <Pencil className="w-3 h-3" />
+                                                  <span>แก้ไข</span>
+                                                </button>
+                                              )}
+                                            </td>
+                                          </tr>
+                                        );
+                                      })}
                                     </tbody>
                                   </table>
                                 </div>

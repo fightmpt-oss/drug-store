@@ -41,6 +41,8 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
     pcuAddress: '',
     motherHospital: '',
     receiptSource: 'local',
+    substockLockDaysEnabled: true,
+    substockAllowedDays: [1],
     autoUpdateOnLaunch: true,
     autoCheckUpdates: true,
     updateRepo: 'fightmpt-oss/drug-store',
@@ -553,6 +555,65 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
               <option value="both">รวมทั้งสองแหล่ง (ระวัง: อาจนับซ้ำ)</option>
             </select>
           </div>
+        </div>
+
+        {/* กำหนดวันเปิดคลังยาใน (อนุญาตให้ลงเบิกเฉพาะวันที่เลือก) */}
+        <div className="bg-indigo-50/50 border border-indigo-200 rounded-xl p-3.5 space-y-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="flex items-center gap-2 font-bold text-indigo-950 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={config.substockLockDaysEnabled !== false}
+                disabled={user?.role !== 'admin'}
+                onChange={(e) => setConfig(prev => ({ ...prev, substockLockDaysEnabled: e.target.checked }))}
+                className="rounded border-indigo-300 text-indigo-600"
+              />
+              <span>🔒 ล็อกวันเปิดคลังยาใน (อนุญาตให้ลงเบิกเฉพาะวันที่กำหนด)</span>
+            </label>
+            {user?.role !== 'admin' && (
+              <span className="text-[10px] font-semibold px-2 py-0.5 rounded bg-slate-200 text-slate-600">แก้ไขได้เฉพาะ Admin</span>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              { id: 1, label: 'จันทร์' },
+              { id: 2, label: 'อังคาร' },
+              { id: 3, label: 'พุธ' },
+              { id: 4, label: 'พฤหัสบดี' },
+              { id: 5, label: 'ศุกร์' },
+              { id: 6, label: 'เสาร์' },
+              { id: 0, label: 'อาทิตย์' }
+            ].map(day => {
+              const allowed = Array.isArray(config.substockAllowedDays) ? config.substockAllowedDays : [1];
+              const active = allowed.includes(day.id);
+              const disabled = user?.role !== 'admin' || config.substockLockDaysEnabled === false;
+              return (
+                <button
+                  key={day.id}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => {
+                    if (disabled) return;
+                    const next = active
+                      ? allowed.filter(d => d !== day.id)
+                      : [...allowed, day.id].sort((a, b) => a - b);
+                    if (next.length === 0) return; // อย่างน้อย 1 วัน
+                    setConfig(prev => ({ ...prev, substockAllowedDays: next }));
+                  }}
+                  className={`px-3 py-1 rounded-lg border text-xs font-bold transition-colors ${
+                    active && config.substockLockDaysEnabled !== false
+                      ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                      : 'bg-white text-slate-600 border-slate-300 hover:bg-slate-50'
+                  } ${disabled ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+                >
+                  วัน{day.label}
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-indigo-800">
+            ค่าเริ่มต้น: <strong>เฉพาะวันจันทร์</strong> — หากเลือกวันอื่น ระบบทั้งหน้าเบิก QR บนคอมและมือถือ รวมถึง API จะบล็อกการบันทึกเบิกทันที
+          </p>
         </div>
 
         {/* สวิตช์ fallback */}

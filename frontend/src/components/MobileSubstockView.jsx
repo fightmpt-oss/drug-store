@@ -44,7 +44,36 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
   const [selectedLot, setSelectedLot] = useState('');
   const [selectedExp, setSelectedExp] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
-  const [withdrawDate, setWithdrawDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const THAI_WEEKDAYS = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  const getLocalTodayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const getIsoWeekday = (isoStr) => {
+    if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoStr).trim())) return null;
+    const [y, m, d] = String(isoStr).trim().split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return isNaN(dt.getTime()) ? null : dt.getDay();
+  };
+  const getLatestAllowedDate = (allowedDays, fromIso = getLocalTodayIso()) => {
+    const valid = Array.isArray(allowedDays) && allowedDays.length > 0 ? allowedDays : [1];
+    const [y, m, d] = fromIso.split('-').map(Number);
+    const base = new Date(y, m - 1, d);
+    for (let i = 0; i < 8; i++) {
+      const cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
+      if (valid.includes(cand.getDay())) {
+        return `${cand.getFullYear()}-${String(cand.getMonth() + 1).padStart(2, '0')}-${String(cand.getDate()).padStart(2, '0')}`;
+      }
+    }
+    return fromIso;
+  };
+  const [withdrawalPolicy, setWithdrawalPolicy] = useState({
+    lockDaysEnabled: true,
+    allowedDays: [1],
+    allowedDayNames: ['จันทร์'],
+    latestAllowedDate: getLatestAllowedDate([1])
+  });
+  const [withdrawDate, setWithdrawDate] = useState(() => getLatestAllowedDate([1]));
   const [withdrawNote, setWithdrawNote] = useState('เบิกยาจากคลังในไปวางหน้าเคาน์เตอร์');
   const [submitting, setSubmitting] = useState(false);
   const [closingBottle, setClosingBottle] = useState(false);
@@ -60,6 +89,19 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
 
   useEffect(() => {
     loadAllDrugs();
+    (async () => {
+      try {
+        const res = await api.getSubstockPolicy();
+        if (res?.success && res.data) {
+          setWithdrawalPolicy(res.data);
+          if (res.data.lockDaysEnabled && res.data.latestAllowedDate) {
+            setWithdrawDate(res.data.latestAllowedDate);
+          } else if (!res.data.lockDaysEnabled) {
+            setWithdrawDate(getLocalTodayIso());
+          }
+        }
+      } catch (e) {}
+    })();
     return () => stopCamera();
   }, []);
 
@@ -143,6 +185,9 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
       const res = await api.getSubstockDrug(code);
       if (res.success && res.data) {
         setDrugInfo(res.data);
+        if (res.data.withdrawalPolicy) {
+          setWithdrawalPolicy(res.data.withdrawalPolicy);
+        }
         const lots = res.data.mainStoreLots || [];
         const firstAvail = lots.find(l => Number(l.remaining) > 0) || lots[0];
         if (firstAvail) {
@@ -177,6 +222,14 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
   const hasAnyStockLot = Boolean((drugInfo?.mainStoreLots || []).some(l => Number(l.remaining) > 0));
   const minWithdrawDate = drugInfo?.activityFrom || drugInfo?.dateRange?.activityFrom || drugInfo?.countDate || '';
   const isBeforeCountDate = Boolean(minWithdrawDate && withdrawDate && withdrawDate < minWithdrawDate);
+  const withdrawDow = getIsoWeekday(withdrawDate);
+  const isDisallowedDay = Boolean(
+    withdrawalPolicy.lockDaysEnabled &&
+    Array.isArray(withdrawalPolicy.allowedDays) &&
+    withdrawalPolicy.allowedDays.length > 0 &&
+    withdrawDow !== null &&
+    !withdrawalPolicy.allowedDays.includes(withdrawDow)
+  );
 
   const handleWithdraw = async (e) => {
     e?.preventDefault();
@@ -192,6 +245,10 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
     const mainUnit = drugInfo.drug.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : drugInfo.drug.drugunit);
     const counterUnit = drugInfo.drug.counterUnit || drugInfo.hybridSummary?.counterUnit || drugInfo.drug.drugunit;
 
+    if (isDisallowedDay) {
+      setError(`คลังยาในเปิดให้ลงเบิกเฉพาะวัน${(withdrawalPolicy.allowedDayNames || ['จันทร์']).join(', ')}เท่านั้น (วันที่ ${withdrawDate} เป็นวัน${THAI_WEEKDAYS[withdrawDow]})`);
+      return;
+    }
     if (isBeforeCountDate) {
       setError(`วันที่เบิก (${withdrawDate}) มาก่อนวันตรวจนับสต็อกของรายการนี้ (${minWithdrawDate}) กรุณาแก้วันที่ตรวจนับในเมนู ตรวจนับสต็อกยกมา ก่อน`);
       return;
@@ -879,6 +936,31 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
                     ⚠️ เกินยอดคงเหลือที่เบิกได้สูงสุด ({maxAllowed.toLocaleString()} {mainUnit})
                   </div>
                 )}
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <label className="text-[11px] font-bold text-slate-700 shrink-0">
+                    วันที่เบิก{withdrawalPolicy.lockDaysEnabled ? ` (🔒 เฉพาะวัน${(withdrawalPolicy.allowedDayNames || ['จันทร์']).join('/')})` : ''}:
+                  </label>
+                  <input
+                    type="date"
+                    value={withdrawDate}
+                    onChange={(e) => setWithdrawDate(e.target.value)}
+                    className={`px-2 py-1 border rounded-lg text-xs font-mono font-bold ${
+                      isDisallowedDay ? 'border-rose-500 bg-rose-50 text-rose-900' : 'border-slate-300 bg-white text-slate-800'
+                    }`}
+                  />
+                </div>
+                {isDisallowedDay && (
+                  <div className="p-1.5 rounded-xl bg-rose-50 border border-rose-300 text-[11px] font-bold text-center text-rose-900 flex flex-wrap items-center justify-center gap-1.5">
+                    <span>🔒 เปิดเบิกเฉพาะวัน{(withdrawalPolicy.allowedDayNames || ['จันทร์']).join(', ')}เท่านั้น</span>
+                    <button
+                      type="button"
+                      onClick={() => setWithdrawDate(withdrawalPolicy.latestAllowedDate || getLatestAllowedDate(withdrawalPolicy.allowedDays))}
+                      className="px-2 py-0.5 rounded bg-rose-600 text-white text-[10px] font-bold"
+                    >
+                      ใช้{(withdrawalPolicy.allowedDayNames || ['จันทร์'])[0]}ล่าสุด
+                    </button>
+                  </div>
+                )}
                 {isBeforeCountDate && (
                   <div className="p-1.5 rounded-xl bg-amber-50 border border-amber-300 text-[11px] font-bold text-center text-amber-900">
                     ⚠️ วันที่เบิก ({withdrawDate}) ก่อนวันนับสต็อกของรายการนี้ ({minWithdrawDate})
@@ -896,7 +978,7 @@ export default function MobileSubstockView({ initialDrugCode, onExitMobileMode }
               <div className="pt-1 shrink-0">
                 <button
                   type="submit"
-                  disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate}
+                  disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate || isDisallowedDay}
                   className="w-full py-3.5 px-3 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-300 disabled:cursor-not-allowed text-white rounded-xl font-extrabold text-sm sm:text-base leading-snug shadow-md active:scale-98 transition-all cursor-pointer flex items-center justify-center space-x-2"
                 >
                   <Check className="w-5 h-5 shrink-0" />

@@ -23,7 +23,7 @@ router.get('/', (req, res) => {
 // POST /api/settings/save
 // สิทธิ์แบบแยกส่วน: "ข้อมูลหน่วยบริการ" (ชื่อ/ที่อยู่/รพ.แม่ข่าย/PCU/แหล่งรับเข้า) — เจ้าหน้าที่ทุกคนบันทึกได้
 // การเชื่อมต่อฐานข้อมูล/โหมดระบบ/รายชื่อ admin — admin เท่านั้น
-const SENSITIVE_KEYS = ['host', 'port', 'user', 'password', 'database', 'charset', 'mode', 'autoFallbackToDemo', 'admins', 'allowedOrigins', 'updateRepo'];
+const SENSITIVE_KEYS = ['host', 'port', 'user', 'password', 'database', 'charset', 'mode', 'autoFallbackToDemo', 'admins', 'allowedOrigins', 'updateRepo', 'substockLockDaysEnabled', 'substockAllowedDays'];
 
 router.post('/save', async (req, res) => {
   try {
@@ -51,7 +51,8 @@ router.post('/save', async (req, res) => {
       host, port, user, password, database, charset, mode,
       autoFallbackToDemo, admins, pcucode, pcuname, pcuAddress,
       motherHospital, allowedOrigins, receiptSource,
-      autoUpdateOnLaunch, autoCheckUpdates, updateRepo
+      autoUpdateOnLaunch, autoCheckUpdates, updateRepo,
+      substockLockDaysEnabled, substockAllowedDays
     } = body;
 
     const cleanRepo = updateRepo !== undefined ? String(updateRepo).trim() : current.updateRepo;
@@ -59,6 +60,22 @@ router.post('/save', async (req, res) => {
       return res.status(400).json({
         success: false,
         message: 'รูปแบบ GitHub Repository ไม่ถูกต้อง (ตัวอย่าง: fightmpt-oss/drug-store)'
+      });
+    }
+
+    const nextLockEnabled = substockLockDaysEnabled !== undefined
+      ? Boolean(substockLockDaysEnabled)
+      : (current.substockLockDaysEnabled !== false);
+    const rawAllowedDays = Array.isArray(substockAllowedDays)
+      ? substockAllowedDays
+      : (Array.isArray(current.substockAllowedDays) ? current.substockAllowedDays : [1]);
+    const cleanAllowedDays = Array.from(new Set(
+      rawAllowedDays.map(Number).filter(d => Number.isInteger(d) && d >= 0 && d <= 6)
+    )).sort((a, b) => a - b);
+    if (nextLockEnabled && cleanAllowedDays.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: 'กรุณาเลือกวันเปิดคลังยาในอย่างน้อย 1 วัน'
       });
     }
 
@@ -80,7 +97,9 @@ router.post('/save', async (req, res) => {
       receiptSource: ['local', 'jhcis', 'both'].includes(receiptSource) ? receiptSource : (current.receiptSource || 'local'),
       autoUpdateOnLaunch: autoUpdateOnLaunch !== undefined ? Boolean(autoUpdateOnLaunch) : (current.autoUpdateOnLaunch !== false),
       autoCheckUpdates: autoCheckUpdates !== undefined ? Boolean(autoCheckUpdates) : (current.autoCheckUpdates !== false),
-      updateRepo: cleanRepo || current.updateRepo || 'fightmpt-oss/drug-store'
+      updateRepo: cleanRepo || current.updateRepo || 'fightmpt-oss/drug-store',
+      substockLockDaysEnabled: nextLockEnabled,
+      substockAllowedDays: cleanAllowedDays.length > 0 ? cleanAllowedDays : [1]
     });
 
     const sanitized = { ...updated, password: updated.password ? '••••••••' : '' };

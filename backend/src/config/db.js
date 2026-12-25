@@ -31,6 +31,8 @@ const defaultConfig = {
   autoCheckUpdates: true,
   updateRepo: 'fightmpt-oss/drug-store',
   backupDir: '',
+  substockLockDaysEnabled: true,
+  substockAllowedDays: [1], // 0=อาทิตย์, 1=จันทร์, ..., 6=เสาร์ (ค่าเริ่มต้น: เฉพาะวันจันทร์)
   allowedOrigins: ['http://localhost:5050', 'http://localhost:3000', 'http://127.0.0.1:5050', 'http://127.0.0.1:3000']
 };
 

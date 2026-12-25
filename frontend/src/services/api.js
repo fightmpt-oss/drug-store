@@ -185,6 +185,10 @@ export const api = {
   },
 
   // ระบบสแกน QR เบิกยาจากคลังยาในไปจุดจ่ายยาเคาน์เตอร์ (Hybrid Sub-Stock)
+  async getSubstockPolicy() {
+    return request('/stock/substock/policy');
+  },
+
   async getSubstockDrug(code, params = {}) {
     const query = new URLSearchParams(params).toString();
     return request(`/stock/substock/drug/${encodeURIComponent(code)}${query ? `?${query}` : ''}`);
@@ -257,6 +261,19 @@ export const api = {
   // ประวัติใบรับยาที่บันทึกแล้ว
   async getReceipts(limit = 100) {
     return request(`/excel/receipts?limit=${limit}`);
+  },
+
+  async updateReceiptItem(receiveno, index, payload) {
+    return request(`/excel/receipts/${encodeURIComponent(receiveno)}/items/${index}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  async deleteReceipt(receiveno) {
+    return request(`/excel/receipts/${encodeURIComponent(receiveno)}`, {
+      method: 'DELETE'
+    });
   },
 
   // รายชื่อไฟล์เอกสารใบรับยา (PDF / Excel) ในโฟลเดอร์ received_documents

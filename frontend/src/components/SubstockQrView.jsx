@@ -66,12 +66,57 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
   const [selectedLot, setSelectedLot] = useState('');
   const [selectedExp, setSelectedExp] = useState('');
   const [withdrawAmount, setWithdrawAmount] = useState('');
+  const getLocalTodayIso = () => {
+    const d = new Date();
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  };
+  const getIsoWeekday = (isoStr) => {
+    if (!isoStr || !/^\d{4}-\d{2}-\d{2}$/.test(String(isoStr).trim())) return null;
+    const [y, m, d] = String(isoStr).trim().split('-').map(Number);
+    const dt = new Date(y, m - 1, d);
+    return isNaN(dt.getTime()) ? null : dt.getDay();
+  };
+  const formatLocalIso = (dt) => `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+  const THAI_WEEKDAYS = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+  const getLatestAllowedDate = (allowedDays, fromIso = getLocalTodayIso()) => {
+    const valid = Array.isArray(allowedDays) && allowedDays.length > 0 ? allowedDays : [1];
+    const [y, m, d] = fromIso.split('-').map(Number);
+    const base = new Date(y, m - 1, d);
+    for (let i = 0; i < 8; i++) {
+      const cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() - i);
+      if (valid.includes(cand.getDay())) return formatLocalIso(cand);
+    }
+    return fromIso;
+  };
+  const shiftToAllowedDate = (isoStr, allowedDays, step) => {
+    const base = isoStr && /^\d{4}-\d{2}-\d{2}$/.test(isoStr)
+      ? (() => { const [y, m, d] = isoStr.split('-').map(Number); return new Date(y, m - 1, d); })()
+      : new Date();
+    const valid = Array.isArray(allowedDays) && allowedDays.length > 0 ? allowedDays : null;
+    if (!valid) {
+      base.setDate(base.getDate() + step);
+      return formatLocalIso(base);
+    }
+    for (let i = 1; i <= 14; i++) {
+      const cand = new Date(base.getFullYear(), base.getMonth(), base.getDate() + (step > 0 ? i : -i));
+      if (valid.includes(cand.getDay())) return formatLocalIso(cand);
+    }
+    return formatLocalIso(base);
+  };
+
+  const [withdrawalPolicy, setWithdrawalPolicy] = useState({
+    lockDaysEnabled: true,
+    allowedDays: [1],
+    allowedDayNames: ['จันทร์'],
+    latestAllowedDate: getLatestAllowedDate([1])
+  });
+
   const [withdrawDate, setWithdrawDate] = useState(() => {
     try {
       const saved = sessionStorage.getItem('jhcis_substock_withdraw_date');
       if (saved && /^\d{4}-\d{2}-\d{2}$/.test(saved)) return saved;
     } catch (e) {}
-    return new Date().toISOString().slice(0, 10);
+    return getLocalTodayIso();
   });
   const updateWithdrawDate = (newDate) => {
     setWithdrawDate(newDate);
@@ -80,16 +125,41 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     } catch (e) {}
   };
   const shiftWithdrawDate = (deltaDays) => {
-    const base = withdrawDate ? new Date(`${withdrawDate}T00:00:00`) : new Date();
-    if (isNaN(base.getTime())) return;
-    base.setDate(base.getDate() + deltaDays);
-    const yyyy = base.getFullYear();
-    const mm = String(base.getMonth() + 1).padStart(2, '0');
-    const dd = String(base.getDate()).padStart(2, '0');
-    updateWithdrawDate(`${yyyy}-${mm}-${dd}`);
+    const nextIso = withdrawalPolicy.lockDaysEnabled
+      ? shiftToAllowedDate(withdrawDate, withdrawalPolicy.allowedDays, deltaDays)
+      : shiftToAllowedDate(withdrawDate, null, deltaDays);
+    updateWithdrawDate(nextIso);
   };
-  const todayIso = new Date().toISOString().slice(0, 10);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await api.getSubstockPolicy();
+        if (active && res?.success && res.data) {
+          setWithdrawalPolicy(res.data);
+          if (res.data.lockDaysEnabled && Array.isArray(res.data.allowedDays) && res.data.allowedDays.length > 0) {
+            const dow = getIsoWeekday(withdrawDate);
+            if (dow !== null && !res.data.allowedDays.includes(dow) && res.data.latestAllowedDate) {
+              updateWithdrawDate(res.data.latestAllowedDate);
+            }
+          }
+        }
+      } catch (e) {}
+    })();
+    return () => { active = false; };
+  }, []);
+
+  const todayIso = getLocalTodayIso();
   const isBackdatedMode = Boolean(withdrawDate && withdrawDate < todayIso);
+  const withdrawDow = getIsoWeekday(withdrawDate);
+  const isDisallowedDay = Boolean(
+    withdrawalPolicy.lockDaysEnabled &&
+    Array.isArray(withdrawalPolicy.allowedDays) &&
+    withdrawalPolicy.allowedDays.length > 0 &&
+    withdrawDow !== null &&
+    !withdrawalPolicy.allowedDays.includes(withdrawDow)
+  );
   const [withdrawNote, setWithdrawNote] = useState('เบิกยาจากคลังในไปวางจุดจ่ายยาหน้าเคาน์เตอร์');
   const [submitting, setSubmitting] = useState(false);
 
@@ -243,6 +313,9 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
       const res = await api.getSubstockDrug(clean);
       if (res.success && res.data) {
         setDrugInfo(res.data);
+        if (res.data.withdrawalPolicy) {
+          setWithdrawalPolicy(res.data.withdrawalPolicy);
+        }
         setScanInput('');
         // เลือก Lot ที่มียอดคงเหลือ > 0 และหมดอายุเร็วที่สุด (FEFO) อัตโนมัติ
         const lots = res.data.mainStoreLots || [];
@@ -414,6 +487,10 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
     const mainUnit = drugInfo.drug?.mainStoreUnit || drugInfo.hybridSummary?.mainStoreUnit || (isRepackaged ? 'กระปุก' : drugInfo.drug?.drugunit || 'หน่วย');
     const counterUnit = drugInfo.drug?.counterUnit || drugInfo.hybridSummary?.counterUnit || drugInfo.drug?.drugunit || 'หน่วย';
 
+    if (isDisallowedDay) {
+      setError(`คลังยาในเปิดให้ลงเบิกเฉพาะวัน${(withdrawalPolicy.allowedDayNames || ['จันทร์']).join(', ')}เท่านั้น (วันที่ ${formatThaiDateBe(withdrawDate)} เป็นวัน${THAI_WEEKDAYS[withdrawDow]})`);
+      return;
+    }
     if (isBeforeCountDate) {
       setError(`ไม่สามารถเบิกย้อนหลังวันที่ ${formatThaiDateBe(withdrawDate)} ได้ — รายการนี้บันทึกตรวจนับสต็อกยกมา ณ วันที่ ${formatThaiDateBe(minWithdrawDate)} (ต้องใช้วันที่ตั้งแต่วันที่ตรวจนับเป็นต้นไป หรือไปแก้วันที่ตรวจนับในเมนู "ตรวจนับสต็อกยกมา" เป็น 01/10/2026)`);
       return;
@@ -721,17 +798,26 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     วันที่เบิกยาออกจากคลังใน:
                   </span>
                   <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold ${
-                    isBackdatedMode
-                      ? 'bg-amber-200 text-amber-950'
-                      : 'bg-emerald-100 text-emerald-900'
+                    isDisallowedDay
+                      ? 'bg-rose-200 text-rose-950'
+                      : isBackdatedMode
+                        ? 'bg-amber-200 text-amber-950'
+                        : 'bg-emerald-100 text-emerald-900'
                   }`}>
-                    {formatThaiDateBe(withdrawDate)}{isBackdatedMode ? ' • โหมดคีย์ย้อนหลัง' : ' • วันนี้'}
+                    {formatThaiDateBe(withdrawDate)}{withdrawDow !== null ? ` (วัน${THAI_WEEKDAYS[withdrawDow]})` : ''}{isBackdatedMode ? ' • คีย์ย้อนหลัง' : ' • วันนี้'}
                   </span>
+                  {withdrawalPolicy.lockDaysEnabled && (
+                    <span className="px-2 py-0.5 rounded-full text-[11px] font-bold bg-indigo-100 text-indigo-900 border border-indigo-200">
+                      🔒 ล็อกวันเปิดคลังใน: เฉพาะวัน{(withdrawalPolicy.allowedDayNames || ['จันทร์']).join(', ')}
+                    </span>
+                  )}
                 </div>
                 <p className="text-[11px] text-slate-600 mt-0.5">
-                  {isBackdatedMode
-                    ? 'ระบบจะล็อกวันที่ย้อนหลังนี้ไว้ให้ทุกครั้งที่สแกน QR ต่อเนื่อง ไม่ต้องเลือกวันที่ใหม่ทุกตัว'
-                    : 'หากต้องการไล่คีย์ใบเบิกย้อนหลังตั้งแต่ 1 ต.ค. 2569 ให้เลือกวันที่ด้านขวาแล้วสแกน QR ต่อเนื่องได้เลย'}
+                  {isDisallowedDay
+                    ? `⚠️ วันที่เลือกไม่ใช่วันเปิดคลังใน (ต้องเป็นวัน${(withdrawalPolicy.allowedDayNames || ['จันทร์']).join('/')}) กรุณากดปุ่ม "${(withdrawalPolicy.allowedDayNames || ['จันทร์'])[0]}ล่าสุด" ทางขวา`
+                    : (isBackdatedMode
+                        ? 'ระบบจะล็อกวันที่ย้อนหลังนี้ไว้ให้ทุกครั้งที่สแกน QR ต่อเนื่อง ไม่ต้องเลือกวันที่ใหม่ทุกตัว'
+                        : 'หากต้องการไล่คีย์ใบเบิกย้อนหลัง ให้เลือกวันที่ด้านขวาแล้วสแกน QR ต่อเนื่องได้เลย')}
                 </p>
               </div>
             </div>
@@ -741,30 +827,32 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                 type="button"
                 onClick={() => shiftWithdrawDate(-1)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                title="ถอยหลัง 1 วัน"
+                title={withdrawalPolicy.lockDaysEnabled ? 'ถอยไปวันเปิดคลังก่อนหน้า' : 'ถอยหลัง 1 วัน'}
               >
-                &larr; -1 วัน
+                &larr; {withdrawalPolicy.lockDaysEnabled ? `${(withdrawalPolicy.allowedDayNames || ['จันทร์'])[0]}ก่อน` : '-1 วัน'}
               </button>
               <input
                 type="date"
                 value={withdrawDate}
                 onChange={(e) => updateWithdrawDate(e.target.value)}
-                className="px-3 py-1.5 rounded-lg border-2 border-emerald-500 bg-white text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none"
+                className={`px-3 py-1.5 rounded-lg border-2 bg-white text-xs sm:text-sm font-mono font-bold text-slate-900 focus:outline-none ${
+                  isDisallowedDay ? 'border-rose-500 text-rose-900 bg-rose-50' : 'border-emerald-500'
+                }`}
               />
               <button
                 type="button"
                 onClick={() => shiftWithdrawDate(1)}
                 className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-bold text-slate-700 cursor-pointer"
-                title="เดินหน้า 1 วัน"
+                title={withdrawalPolicy.lockDaysEnabled ? 'เดินหน้าไปวันเปิดคลังถัดไป' : 'เดินหน้า 1 วัน'}
               >
-                +1 วัน &rarr;
+                {withdrawalPolicy.lockDaysEnabled ? `${(withdrawalPolicy.allowedDayNames || ['จันทร์'])[0]}ถัดไป` : '+1 วัน'} &rarr;
               </button>
               <button
                 type="button"
-                onClick={() => updateWithdrawDate(todayIso)}
+                onClick={() => updateWithdrawDate(withdrawalPolicy.lockDaysEnabled ? (withdrawalPolicy.latestAllowedDate || getLatestAllowedDate(withdrawalPolicy.allowedDays)) : todayIso)}
                 className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-xs font-bold text-emerald-800 cursor-pointer"
               >
-                วันนี้
+                {withdrawalPolicy.lockDaysEnabled ? `${(withdrawalPolicy.allowedDayNames || ['จันทร์'])[0]}ล่าสุด` : 'วันนี้'}
               </button>
             </div>
           </div>
@@ -1412,6 +1500,21 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                     </div>
                   </div>
 
+                  {isDisallowedDay && (
+                    <div className="p-3 rounded-xl bg-rose-50 border border-rose-300 text-xs text-rose-900 space-y-2">
+                      <div className="font-bold">
+                        🔒 คลังยาในเปิดให้ลงเบิกเฉพาะวัน{(withdrawalPolicy.allowedDayNames || ['จันทร์']).join(', ')}เท่านั้น (วันที่ {formatThaiDateBe(withdrawDate)} เป็นวัน{THAI_WEEKDAYS[withdrawDow]})
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => updateWithdrawDate(withdrawalPolicy.latestAllowedDate || getLatestAllowedDate(withdrawalPolicy.allowedDays))}
+                        className="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-bold cursor-pointer"
+                      >
+                        ปรับเป็นวัน{(withdrawalPolicy.allowedDayNames || ['จันทร์'])[0]}ล่าสุด ({formatThaiDateBe(withdrawalPolicy.latestAllowedDate || getLatestAllowedDate(withdrawalPolicy.allowedDays))})
+                      </button>
+                    </div>
+                  )}
+
                   {isBeforeCountDate && (
                     <div className="p-3 rounded-xl bg-amber-50 border border-amber-300 text-xs text-amber-900 space-y-2">
                       <div className="font-bold">
@@ -1452,7 +1555,7 @@ export default function SubstockQrView({ initialDrugCode, onOpenStockCard, user 
                   <div className="pt-1 flex flex-col gap-2">
                     <button
                       type="submit"
-                      disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate}
+                      disabled={submitting || !withdrawAmount || numericWithdraw <= 0 || isOutOfStock || isExceeding || isBeforeCountDate || isDisallowedDay}
                       className="w-full py-3.5 px-4 bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-400 disabled:cursor-not-allowed text-white rounded-xl text-sm font-extrabold shadow-md transition-all cursor-pointer flex items-center justify-center space-x-2"
                     >
                       <CheckCircle2 className="w-5 h-5" />

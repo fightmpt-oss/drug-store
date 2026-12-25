@@ -16,7 +16,7 @@ const CONFIG_TEST = path.join(DATA_DIR, 'config.json');
 function prepareTestConfig() {
   fs.mkdirSync(DATA_DIR, { recursive: true });
   const realCfg = JSON.parse(fs.readFileSync(path.join(__dirname, '../backend/config.json'), 'utf8'));
-  fs.writeFileSync(CONFIG_TEST, JSON.stringify({ ...realCfg, mode: 'demo', admins: ['admin'] }, null, 2), 'utf8');
+  fs.writeFileSync(CONFIG_TEST, JSON.stringify({ ...realCfg, mode: 'demo', admins: ['admin'], substockLockDaysEnabled: false }, null, 2), 'utf8');
 }
 
 const results = [];
@@ -1119,6 +1119,65 @@ async function run() {
     resetDirRes.status === 200 &&
     listAfterResetDir.data?.isCustomBackupDir === false,
     `customDir=${listAfterSetDir.data?.isCustomBackupDir}, bundleOk=${allBundleFilesExist}, sfNew=${icAfterSingle['0096']?.totalAmount}, sfKept0099=${icAfterSingle['0099']?.totalAmount}, resetCustom=${listAfterResetDir.data?.isCustomBackupDir}`
+  );
+
+  // ---------- 16i. RECEIPT EDIT/DELETE & MONDAY-ONLY SUBSTOCK LOCK ----------
+  const manualRecNo = manualImpRes.data?.receiveno;
+  const editRecRes = await api('PUT', `/api/excel/receipts/${encodeURIComponent(manualRecNo)}/items/0`, {
+    lotno: 'TPL69073',
+    dateexpire: '2029-10-14',
+    amount: 12
+  }, TOKEN);
+  const recListAfterEdit = (await api('GET', '/api/excel/receipts?limit=20', null, TOKEN)).data?.data || [];
+  const editedRecItem = recListAfterEdit.find(r => r.receiveno === manualRecNo)?.items?.[0];
+
+  const tmpRecRes = await api('POST', '/api/excel/import', {
+    receiveno: 'TMP-DEL-001',
+    receivedate: '2026-12-24',
+    supplier: 'รพ.สารภี',
+    sourceType: 'manual',
+    items: [{ drugcode: '0005', drugname: 'Temp Delete', lotno: 'TMP-L1', dateexpire: '2029-01-01', amount: 2, costprice: 1 }]
+  }, TOKEN);
+  const delRecRes = await api('DELETE', '/api/excel/receipts/TMP-DEL-001', null, TOKEN);
+  const recListAfterDel = (await api('GET', '/api/excel/receipts?limit=20', null, TOKEN)).data?.data || [];
+  const tmpStillExists = recListAfterDel.some(r => r.receiveno === 'TMP-DEL-001');
+
+  const lockCfgRes = await api('POST', '/api/settings/save', {
+    substockLockDaysEnabled: true,
+    substockAllowedDays: [1]
+  }, TOKEN);
+  const policyRes = await api('GET', '/api/stock/substock/policy', null, TOKEN);
+  const fridayBlockRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0005',
+    amount: 1,
+    date: '2026-12-25', // วันศุกร์
+    lotno: 'TPL69073',
+    dateexpire: '2029-10-14'
+  }, TOKEN);
+  const mondayAllowRes = await api('POST', '/api/stock/substock/transfer', {
+    drugcode: '0005',
+    amount: 1,
+    date: '2026-12-21', // วันจันทร์
+    lotno: 'TPL69073',
+    dateexpire: '2029-10-14'
+  }, TOKEN);
+
+  log('RECEIPT EDIT/DELETE & MONDAY-ONLY LOCK: แก้ไข Lot/Exp/จำนวนในใบรับ + ลบใบรับซ้ำ + บล็อกเบิกวันศุกร์ + อนุญาตวันจันทร์',
+    editRecRes.status === 200 &&
+    editedRecItem?.lotno === 'TPL69073' &&
+    editedRecItem?.dateexpire === '2029-10-14' &&
+    editedRecItem?.amount === 12 &&
+    tmpRecRes.status === 200 &&
+    delRecRes.status === 200 &&
+    !tmpStillExists &&
+    lockCfgRes.status === 200 &&
+    policyRes.data?.data?.lockDaysEnabled === true &&
+    JSON.stringify(policyRes.data?.data?.allowedDays) === '[1]' &&
+    fridayBlockRes.status === 400 &&
+    fridayBlockRes.data?.code === 'WITHDRAWAL_DAY_LOCKED' &&
+    mondayAllowRes.status === 200 &&
+    mondayAllowRes.data?.success === true,
+    `edited=${editedRecItem?.lotno}/${editedRecItem?.amount}, delOk=${!tmpStillExists}, fri=${fridayBlockRes.status}:${fridayBlockRes.data?.code}, mon=${mondayAllowRes.status}`
   );
 
 

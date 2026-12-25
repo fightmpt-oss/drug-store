@@ -150,6 +150,123 @@ function listReceipts(limit = 100) {
   return receiptsStore.get().slice(0, Math.max(1, Math.min(1000, Number(limit) || 100)));
 }
 
+async function updateReceiptItem(receiveno, itemIndex, patch = {}, actor = 'system') {
+  const cleanNo = String(receiveno || '').trim();
+  const idx = Number(itemIndex);
+  if (!cleanNo) {
+    const err = new Error('กรุณาระบุเลขที่ใบรับยา');
+    err.status = 400;
+    throw err;
+  }
+  if (!Number.isInteger(idx) || idx < 0) {
+    const err = new Error('ลำดับรายการยาไม่ถูกต้อง');
+    err.status = 400;
+    throw err;
+  }
+
+  const updated = await receiptsStore.update(all => {
+    const receipt = all.find(r => r.receiveno === cleanNo);
+    if (!receipt) {
+      const err = new Error(`ไม่พบใบรับยาเลขที่ "${cleanNo}"`);
+      err.status = 404;
+      throw err;
+    }
+    if (!Array.isArray(receipt.items) || idx >= receipt.items.length) {
+      const err = new Error(`ไม่พบรายการยาที่ลำดับ ${idx + 1} ในใบรับ "${cleanNo}"`);
+      err.status = 404;
+      throw err;
+    }
+
+    const item = receipt.items[idx];
+    const before = {
+      drugcode: item.drugcode,
+      drugname: item.drugname,
+      lotno: item.lotno,
+      dateexpire: item.dateexpire,
+      amount: item.amount,
+      costprice: item.costprice
+    };
+
+    if (patch.lotno !== undefined) {
+      item.lotno = String(patch.lotno || '').trim();
+    }
+    if (patch.dateexpire !== undefined) {
+      const exp = String(patch.dateexpire || '').trim();
+      item.dateexpire = exp !== '' ? exp : null;
+    }
+    if (patch.amount !== undefined && Number.isFinite(Number(patch.amount))) {
+      item.amount = Math.max(0, Number(patch.amount));
+    }
+    if (patch.costprice !== undefined && Number.isFinite(Number(patch.costprice))) {
+      item.costprice = Math.max(0, Number(patch.costprice));
+    }
+    if (patch.drugname !== undefined && String(patch.drugname || '').trim() !== '') {
+      item.drugname = String(patch.drugname).trim();
+    }
+
+    receipt.updatedBy = actor || 'system';
+    receipt.updatedAt = new Date().toISOString();
+
+    const after = {
+      drugcode: item.drugcode,
+      drugname: item.drugname,
+      lotno: item.lotno,
+      dateexpire: item.dateexpire,
+      amount: item.amount,
+      costprice: item.costprice
+    };
+
+    appendAudit('receipts_audit', {
+      ts: receipt.updatedAt,
+      action: 'UPDATE_RECEIPT_ITEM',
+      receiveno: cleanNo,
+      itemIndex: idx,
+      drugcode: item.drugcode,
+      before,
+      after,
+      by: receipt.updatedBy
+    });
+
+    return { receipt, item, itemIndex: idx };
+  });
+
+  try {
+    const backupService = require('./backupService');
+    backupService.backupReceipts(`แก้ไขรายการใบรับยา: ${cleanNo} (${updated.item.drugcode})`, actor || 'system');
+  } catch (e) {}
+
+  return updated;
+}
+
+async function deleteReceipt(receiveno, actor = 'system') {
+  const cleanNo = String(receiveno || '').trim();
+  if (!cleanNo) return false;
+
+  const removed = await receiptsStore.update(all => {
+    const idx = all.findIndex(r => r.receiveno === cleanNo);
+    if (idx === -1) return null;
+    const [target] = all.splice(idx, 1);
+    appendAudit('receipts_audit', {
+      ts: new Date().toISOString(),
+      action: 'DELETE_RECEIPT',
+      receiveno: cleanNo,
+      receivedate: target.receivedate,
+      items: Array.isArray(target.items) ? target.items.length : 0,
+      by: actor || 'system'
+    });
+    return target;
+  });
+
+  if (!removed) return false;
+
+  try {
+    const backupService = require('./backupService');
+    backupService.backupReceipts(`ลบใบรับยา: ${cleanNo}`, actor || 'system');
+  } catch (e) {}
+
+  return removed;
+}
+
 // ---------- รายการปรับปรุง (Adjustments: ปรับปรุง/ตัดจำหน่าย/โอน/คืน) ----------
 const ADJUST_CATEGORIES = {
   DESTROY_EXPIRED: { label: 'ตัดจำหน่ายยาหมดอายุ', direction: 'out' },
@@ -639,7 +756,7 @@ function reloadAllStores() {
 
 module.exports = {
   receiptsStore, adjustmentsStore, countsStore, drugSettingsStore, substockTransfersStore, fiscalYearsStore,
-  saveReceipt, findReceipts, listReceipts, itemDispenseUnits,
+  saveReceipt, findReceipts, listReceipts, updateReceiptItem, deleteReceipt, itemDispenseUnits,
   saveAdjustment, listAdjustments, ADJUST_CATEGORIES,
   saveStockCount, saveStockCountsBatch, getStockCounts, getStockCount, getCountAudit, deleteStockCount, resetStockCounts,
   getDrugSettings, setDrugSettings,

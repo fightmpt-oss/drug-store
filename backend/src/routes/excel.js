@@ -351,6 +351,46 @@ router.get('/receipts', (req, res) => {
   }
 });
 
+// แก้ไขรายการยาในใบรับยา (Lot / วันหมดอายุ / จำนวน / ราคาทุน)
+router.put('/receipts/:receiveno/items/:index', async (req, res) => {
+  try {
+    const { updateReceiptItem } = require('../services/localStore');
+    const actor = req.user?.displayName || req.user?.username || 'system';
+    const updated = await updateReceiptItem(
+      decodeURIComponent(req.params.receiveno),
+      req.params.index,
+      req.body || {},
+      actor
+    );
+    res.json({
+      success: true,
+      message: 'แก้ไขรายการในใบรับยาเรียบร้อยแล้ว',
+      data: updated
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ลบใบรับยาทั้งใบ (Admin only — สำหรับลบใบที่คีย์ซ้ำหรือคีย์ผิด)
+router.delete('/receipts/:receiveno', requireAdmin, async (req, res) => {
+  try {
+    const { deleteReceipt } = require('../services/localStore');
+    const actor = req.user?.displayName || req.user?.username || 'admin';
+    const removed = await deleteReceipt(decodeURIComponent(req.params.receiveno), actor);
+    if (!removed) {
+      return res.status(404).json({ success: false, message: 'ไม่พบใบรับยาที่ต้องการลบ' });
+    }
+    res.json({
+      success: true,
+      message: `ลบใบรับยา "${removed.receiveno}" เรียบร้อยแล้ว`,
+      data: removed
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
 const ALLOWED_DOC_EXTS = {
   pdf: new Set(['.pdf']),
   excel: new Set(['.xlsx', '.xls', '.csv'])
