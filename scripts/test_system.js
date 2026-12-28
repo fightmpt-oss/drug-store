@@ -330,14 +330,31 @@ async function run() {
     `version=${dtamStatus.data.data?.currentVersion}, totalActive=${dtamStatus.data.data?.stats?.totalActive}`);
 
   const dtamAudit = await api('GET', '/api/catalogue/dtam/audit', null, TOKEN);
+  const dtamItems = dtamAudit.data.data?.items || [];
+  const makham = dtamItems.find(x => x.currentCode24 === '420000011779404094782758');
+  const turmeric = dtamItems.find(x => x.drugcode === '410000000109150020182748');
   log('DTAM: GET /api/catalogue/dtam/audit ตรวจสอบยาสมุนไพรใน JHCIS → 200',
-    dtamAudit.status === 200 && dtamAudit.data.success === true && Array.isArray(dtamAudit.data.data?.items),
-    `totalHerbs=${dtamAudit.data.data?.summary?.total}, matched=${dtamAudit.data.data?.summary?.matched}`);
+    dtamAudit.status === 200 && dtamAudit.data.success === true && Array.isArray(dtamItems),
+    `totalHerbs=${dtamAudit.data.data?.summary?.total}, matched=${dtamAudit.data.data?.summary?.matched}, packMismatch=${dtamAudit.data.data?.summary?.packMismatch}`);
 
-  const dtamSearch = await api('GET', '/api/catalogue/dtam/search?q=' + encodeURIComponent('ฟ้าทะลายโจร'), null, TOKEN);
-  log('DTAM: GET /api/catalogue/dtam/search ค้นหารหัส 24 หลัก/TMT → 200',
-    dtamSearch.status === 200 && dtamSearch.data.success === true && dtamSearch.data.items?.length > 0,
-    `found=${dtamSearch.data.items?.length}, sampleCode24=${dtamSearch.data.items?.[0]?.code24}`);
+  log('DTAM PACK SIZE: จับผิดมะขามป้อม 120ml (TTMTID 9383925 = 60 ml) → pack_mismatch และพบรุ่น 120 ml ที่ถูกยกเลิก (9434684)',
+    Boolean(makham) &&
+    makham.status === 'pack_mismatch' &&
+    String(makham.dtamRef?.packSize || '').includes('60') &&
+    makham.packCheck?.jhcisPack?.value === 120 &&
+    makham.packCheck?.dtamPack?.value === 60 &&
+    makham.packCheck?.revokedMatchingPack?.tmtid === '9434684' &&
+    String(makham.packCheck?.revokedMatchingPack?.packSize || '').includes('120'),
+    `status=${makham?.status}, dtamPack=${makham?.dtamRef?.packSize}, revokedTmt=${makham?.packCheck?.revokedMatchingPack?.tmtid}`);
+
+  log('DTAM MULTI-TTMTID: ขมิ้นชัน (410000000109150020182742, TTMTID 9096659) ไม่โดนเตือน false tmt_mismatch → matched',
+    Boolean(turmeric) && turmeric.status === 'matched',
+    `status=${turmeric?.status}, tmt=${turmeric?.currentTmt}`);
+
+  const dtamSearch = await api('GET', '/api/catalogue/dtam/search?q=' + encodeURIComponent('มะขามป้อม 120'), null, TOKEN);
+  log('DTAM: GET /api/catalogue/dtam/search ค้นหาหลายคำ (มะขามป้อม 120) พร้อม packSize → 200',
+    dtamSearch.status === 200 && dtamSearch.data.success === true && dtamSearch.data.items?.length > 0 && dtamSearch.data.items.some(x => String(x.packSize || '').includes('120')),
+    `found=${dtamSearch.data.items?.length}, samplePack=${dtamSearch.data.items?.[0]?.packSize}`);
 
   const dtamSqlStaff = await api('POST', '/api/catalogue/dtam/generate-sql', { items: [] }, STAFF_TOKEN);
   log('DTAM: staff เรียก generate-sql → 403 (admin only)', dtamSqlStaff.status === 403);

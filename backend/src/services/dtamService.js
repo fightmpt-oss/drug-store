@@ -8,9 +8,11 @@ const DTAM_DIR = path.resolve(__dirname, '../../data/dtam');
 const REGISTRY_FILE = path.join(DTAM_DIR, 'dtam_registry.json');
 const MASTER_XLSX_FILE = path.join(DTAM_DIR, 'dtam_master.xlsx');
 const DTAM_PORTAL_URL = 'https://www.dtam.moph.go.th/thai-med-code/';
+const REGISTRY_SCHEMA_VERSION = 2;
 
 // In-memory cache for fast lookups (loads once into RAM)
 let cachedRegistry = null;
+let runtimeIndex = null;
 let lastLoadedTime = 0;
 
 /**
@@ -34,57 +36,233 @@ function cleanTmt(val) {
 }
 
 /**
+ * Extract pack/container sizes (ml / g) from JHCIS drugname or DTAM packSize text.
+ * Strips treatment duration notes ([7วัน]), concentration ratios (%w/v), and mg/มิลลิกรัม strengths.
+ */
+function extractPackSize(text) {
+  const rawText = cleanStr(text);
+  if (!rawText) return { ml: [], g: [], primary: null, rawText: '' };
+
+  const cleaned = rawText
+    .replace(/\[\s*\d+\s*วัน\s*\]/g, ' ')
+    .replace(/\(\s*\d+\s*วัน\s*\)/g, ' ')
+    .replace(/\d+(?:\.\d+)?\s*%\s*(?:w\/v|v\/w|w\/w|v\/v)/gi, ' ')
+    .replace(/\d+(?:\.\d+)?\s*(?:มิลลิกรัม|มก\.?)/gi, ' ')
+    .replace(/\d+(?:\.\d+)?\s*mg\.?(?![a-zA-Z])/gi, ' ');
+
+  const ml = [];
+  const mlRe = /(\d+(?:\.\d+)?)\s*(?:ml\.?|มล\.?|มิลลิลิตร|cc\.?|ซีซี)/gi;
+  let m;
+  while ((m = mlRe.exec(cleaned)) !== null) {
+    const val = parseFloat(m[1]);
+    if (Number.isFinite(val) && val > 0 && !ml.some(x => Math.abs(x - val) < 0.01)) {
+      ml.push(val);
+    }
+  }
+
+  const g = [];
+  const gRe = /(?<![a-zA-Z0-9])(\d+(?:\.\d+)?)\s*(?:gm\.?|g\.?(?![a-zA-Z])|กรัม)/gi;
+  while ((m = gRe.exec(cleaned)) !== null) {
+    const val = parseFloat(m[1]);
+    if (Number.isFinite(val) && val > 0 && !g.some(x => Math.abs(x - val) < 0.01)) {
+      g.push(val);
+    }
+  }
+
+  const primary = ml.length > 0
+    ? { value: ml[0], unit: 'ml', raw: `${ml[0]} ml` }
+    : g.length > 0
+    ? { value: g[0], unit: 'g', raw: `${g[0]} g` }
+    : null;
+
+  return { ml, g, primary, rawText };
+}
+
+/**
+ * Compare pack size between JHCIS drugname and DTAM packSize column.
+ */
+function comparePackSize(jhcisDrugName, dtamPackSize) {
+  const jhcisParsed = extractPackSize(jhcisDrugName);
+  const dtamParsed = extractPackSize(dtamPackSize);
+
+  if (!dtamParsed.rawText || !dtamParsed.primary) {
+    return {
+      comparable: false,
+      mismatch: false,
+      dimension: null,
+      jhcisPack: jhcisParsed.primary,
+      dtamPack: dtamParsed.primary
+    };
+  }
+
+  if (jhcisParsed.ml.length > 0 && dtamParsed.ml.length > 0) {
+    const matched = jhcisParsed.ml.some(jv => dtamParsed.ml.some(dv => Math.abs(jv - dv) < 0.01));
+    return {
+      comparable: true,
+      mismatch: !matched,
+      dimension: 'ml',
+      jhcisPack: { value: jhcisParsed.ml[0], unit: 'ml', raw: `${jhcisParsed.ml[0]} ml` },
+      dtamPack: { value: dtamParsed.ml[0], unit: 'ml', raw: dtamParsed.rawText }
+    };
+  }
+
+  if (jhcisParsed.g.length > 0 && dtamParsed.g.length > 0) {
+    const matched = jhcisParsed.g.some(jv => dtamParsed.g.some(dv => Math.abs(jv - dv) < 0.01));
+    return {
+      comparable: true,
+      mismatch: !matched,
+      dimension: 'g',
+      jhcisPack: { value: jhcisParsed.g[0], unit: 'g', raw: `${jhcisParsed.g[0]} g` },
+      dtamPack: { value: dtamParsed.g[0], unit: 'g', raw: dtamParsed.rawText }
+    };
+  }
+
+  return {
+    comparable: false,
+    mismatch: false,
+    dimension: null,
+    jhcisPack: jhcisParsed.primary,
+    dtamPack: { value: dtamParsed.primary.value, unit: dtamParsed.primary.unit, raw: dtamParsed.rawText }
+  };
+}
+
+/**
+ * Build fast in-memory lookup indexes (supports multi-TTMTID / multi-pack per code24).
+ */
+function hydrateRegistryIndexes(reg) {
+  const activeByCode24 = new Map();
+  const revokedByCode24 = new Map();
+  const activeByTmt = new Map();
+  const revokedByTmt = new Map();
+  const allActiveItems = [];
+
+  const pushMap = (map, key, item) => {
+    if (!key) return;
+    let arr = map.get(key);
+    if (!arr) {
+      arr = [];
+      map.set(key, arr);
+    }
+    arr.push(item);
+  };
+
+  const addActive = (code24, item) => {
+    if (!item) return;
+    pushMap(activeByCode24, code24, item);
+    allActiveItems.push(item);
+    const tmt = cleanTmt(item.tmtid);
+    if (tmt) pushMap(activeByTmt, tmt, item);
+  };
+
+  const addRevoked = (code24, item) => {
+    if (!item) return;
+    pushMap(revokedByCode24, code24, item);
+    const tmt = cleanTmt(item.tmtid);
+    if (tmt) pushMap(revokedByTmt, tmt, item);
+  };
+
+  for (const [c24, item] of Object.entries(reg.byCode24 || {})) {
+    addActive(c24, item);
+  }
+  for (const [c24, extras] of Object.entries(reg.byCode24Extras || {})) {
+    if (Array.isArray(extras)) {
+      for (const item of extras) addActive(c24, item);
+    }
+  }
+  for (const [c24, item] of Object.entries(reg.revokedCodes || {})) {
+    addRevoked(c24, item);
+  }
+  for (const [c24, extras] of Object.entries(reg.revokedExtras || {})) {
+    if (Array.isArray(extras)) {
+      for (const item of extras) addRevoked(c24, item);
+    }
+  }
+
+  runtimeIndex = {
+    activeByCode24,
+    revokedByCode24,
+    activeByTmt,
+    revokedByTmt,
+    allActiveItems
+  };
+  return runtimeIndex;
+}
+
+function getRuntimeIndex(reg) {
+  if (!runtimeIndex) hydrateRegistryIndexes(reg);
+  return runtimeIndex;
+}
+
+/**
  * Load or get the in-memory DTAM registry
  */
 function getRegistry() {
   if (cachedRegistry && fs.existsSync(REGISTRY_FILE)) {
     const stats = fs.statSync(REGISTRY_FILE);
-    if (stats.mtimeMs <= lastLoadedTime) {
+    if (stats.mtimeMs <= lastLoadedTime && (cachedRegistry.schemaVersion || 0) >= REGISTRY_SCHEMA_VERSION) {
       return cachedRegistry;
     }
   }
 
   if (!fs.existsSync(REGISTRY_FILE)) {
-    // If registry json is missing but xlsx exists, build it
     if (fs.existsSync(MASTER_XLSX_FILE)) {
-      rebuildRegistryFromXlsx(MASTER_XLSX_FILE);
-    } else {
-      return {
-        version: 'None',
-        builtAt: null,
-        stats: { singleCount: 0, formulaCount: 0, revokedCount: 0, totalActive: 0 },
-        byCode24: {},
-        byTmt: {},
-        revokedCodes: {}
-      };
+      return rebuildRegistryFromXlsx(MASTER_XLSX_FILE);
     }
+    const empty = {
+      schemaVersion: REGISTRY_SCHEMA_VERSION,
+      version: 'None',
+      builtAt: null,
+      stats: { singleCount: 0, formulaCount: 0, revokedCount: 0, totalActive: 0 },
+      byCode24: {},
+      byCode24Extras: {},
+      byTmt: {},
+      revokedCodes: {},
+      revokedExtras: {}
+    };
+    hydrateRegistryIndexes(empty);
+    return empty;
   }
 
   try {
     const raw = fs.readFileSync(REGISTRY_FILE, 'utf8');
-    cachedRegistry = JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+
+    // Auto-upgrade legacy registry (v1 without packSize / multi-TTMTID extras) from master xlsx
+    if ((!parsed.schemaVersion || parsed.schemaVersion < REGISTRY_SCHEMA_VERSION) && fs.existsSync(MASTER_XLSX_FILE)) {
+      console.log(`[DTAM Service] Upgrading registry schema v${parsed.schemaVersion || 1} -> v${REGISTRY_SCHEMA_VERSION} from dtam_master.xlsx...`);
+      return rebuildRegistryFromXlsx(MASTER_XLSX_FILE, parsed.version || 'No_01-167');
+    }
+
+    cachedRegistry = parsed;
     lastLoadedTime = fs.statSync(REGISTRY_FILE).mtimeMs;
+    hydrateRegistryIndexes(parsed);
     return cachedRegistry;
   } catch (err) {
     console.error('[DTAM Service] Error loading registry cache:', err);
-    return {
+    const fallback = {
+      schemaVersion: REGISTRY_SCHEMA_VERSION,
       version: 'Error',
       stats: { singleCount: 0, formulaCount: 0, revokedCount: 0, totalActive: 0 },
       byCode24: {},
+      byCode24Extras: {},
       byTmt: {},
-      revokedCodes: {}
+      revokedCodes: {},
+      revokedExtras: {}
     };
+    hydrateRegistryIndexes(fallback);
+    return fallback;
   }
 }
 
 /**
  * Rebuild JSON registry from an Excel file
  */
-function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
+function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-167') {
   if (!fs.existsSync(DTAM_DIR)) fs.mkdirSync(DTAM_DIR, { recursive: true });
 
   const wb = xlsx.readFile(xlsxPath);
   const registry = {
+    schemaVersion: REGISTRY_SCHEMA_VERSION,
     version: detectedVersion,
     builtAt: new Date().toISOString(),
     stats: {
@@ -94,8 +272,10 @@ function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
       totalActive: 0
     },
     byCode24: {},
+    byCode24Extras: {},
     byTmt: {},
-    revokedCodes: {}
+    revokedCodes: {},
+    revokedExtras: {}
   };
 
   function processSheet(sName, type) {
@@ -105,6 +285,7 @@ function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
     const headerRow = rows[2] || [];
     const code24Idx = headerRow.findIndex(h => String(h).includes('24 หลัก'));
     const tmtIdx = headerRow.findIndex(h => String(h).includes('TTMTID'));
+    const packSizeIdx = headerRow.findIndex(h => String(h).includes('ขนาดบรรจุ'));
     const nameIdx = headerRow.findIndex(h => String(h).trim() === 'ชื่อยา');
     const tradeIdx = headerRow.findIndex(h => String(h).includes('ชื่อการค้า'));
     const strengthIdx = headerRow.findIndex(h => String(h).includes('ขนาดความแรง'));
@@ -121,6 +302,7 @@ function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
       if (!code24) continue;
 
       const tmtid = cleanTmt(r[tmtIdx]);
+      const packSize = packSizeIdx >= 0 ? cleanStr(r[packSizeIdx]) : '';
       const name = cleanStr(r[nameIdx]);
       const tradeName = cleanStr(r[tradeIdx]);
       const strength = cleanStr(r[strengthIdx]);
@@ -133,6 +315,7 @@ function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
       const item = {
         code24,
         tmtid,
+        packSize,
         name,
         tradeName,
         strength,
@@ -146,13 +329,23 @@ function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
       };
 
       if (type === 'ยกเลิก') {
-        registry.revokedCodes[code24] = item;
+        if (!registry.revokedCodes[code24]) {
+          registry.revokedCodes[code24] = item;
+        } else {
+          if (!registry.revokedExtras[code24]) registry.revokedExtras[code24] = [];
+          registry.revokedExtras[code24].push(item);
+        }
         registry.stats.revokedCount++;
       } else {
-        registry.byCode24[code24] = item;
+        if (!registry.byCode24[code24]) {
+          registry.byCode24[code24] = item;
+        } else {
+          if (!registry.byCode24Extras[code24]) registry.byCode24Extras[code24] = [];
+          registry.byCode24Extras[code24].push(item);
+        }
         if (tmtid) {
           if (!registry.byTmt[tmtid]) registry.byTmt[tmtid] = [];
-          registry.byTmt[tmtid].push(code24);
+          if (!registry.byTmt[tmtid].includes(code24)) registry.byTmt[tmtid].push(code24);
         }
         if (type === 'เดี่ยว') registry.stats.singleCount++;
         if (type === 'ตำรับ') registry.stats.formulaCount++;
@@ -170,6 +363,7 @@ function rebuildRegistryFromXlsx(xlsxPath, detectedVersion = 'No_01-165') {
   fs.writeFileSync(REGISTRY_FILE, JSON.stringify(registry), 'utf8');
   cachedRegistry = registry;
   lastLoadedTime = Date.now();
+  hydrateRegistryIndexes(registry);
   return registry;
 }
 
@@ -385,45 +579,54 @@ setInterval(() => {
 }, 12 * 60 * 60 * 1000);
 
 /**
- * Search the 44,541 items in DTAM registry
+ * Search active items in DTAM registry (supports multi-token queries & multi-TTMTID/packSize rows)
  */
 function searchRegistry(query, limit = 25) {
   const reg = getRegistry();
+  const idx = getRuntimeIndex(reg);
   if (!query) return [];
 
   const q = String(query).trim().toLowerCase();
-  const qClean = q.replace(/[^ก-๙a-zA-Z0-9]/g, '');
   const isNumeric = /^\d+$/.test(q);
 
-  const results = [];
-  const allCodes = Object.keys(reg.byCode24);
-
-  // If numeric and length == 24, exact lookup
-  if (isNumeric && q.length === 24 && reg.byCode24[q]) {
-    return [reg.byCode24[q]];
+  // Exact 24-digit code lookup (return all active rows/pack sizes sharing that code24)
+  if (isNumeric && q.length === 24 && idx.activeByCode24.has(q)) {
+    return idx.activeByCode24.get(q).slice(0, limit);
   }
 
-  // If numeric and TMT match
-  if (isNumeric && reg.byTmt[q]) {
-    for (const c24 of reg.byTmt[q]) {
-      if (reg.byCode24[c24]) results.push(reg.byCode24[c24]);
+  // Exact TTMTID lookup
+  if (isNumeric && idx.activeByTmt.has(q)) {
+    return idx.activeByTmt.get(q).slice(0, limit);
+  }
+
+  const tokens = q.split(/\s+/).filter(Boolean);
+  const numericTokens = tokens.filter(t => /^\d+$/.test(t));
+  const preferred = [];
+  const others = [];
+  for (const item of idx.allActiveItems) {
+    const haystack = [
+      item.name,
+      item.tradeName,
+      item.strength,
+      item.form,
+      item.packSize,
+      item.manufacturer,
+      item.code24,
+      item.tmtid
+    ].join(' ').toLowerCase();
+
+    if (tokens.every(tok => haystack.includes(tok))) {
+      const packLower = String(item.packSize || '').toLowerCase();
+      if (numericTokens.length > 0 && numericTokens.every(nt => packLower.includes(nt))) {
+        preferred.push(item);
+        if (preferred.length >= limit) break;
+      } else if (preferred.length + others.length < limit) {
+        others.push(item);
+      }
     }
-    if (results.length >= limit) return results.slice(0, limit);
   }
 
-  for (const c24 of allCodes) {
-    const item = reg.byCode24[c24];
-    const nameMatch = item.name.toLowerCase().includes(q) || item.tradeName.toLowerCase().includes(q);
-    const codeMatch = c24.includes(q);
-    const tmtMatch = item.tmtid && item.tmtid.includes(q);
-
-    if (nameMatch || codeMatch || tmtMatch) {
-      results.push(item);
-      if (results.length >= limit) break;
-    }
-  }
-
-  return results;
+  return [...preferred, ...others].slice(0, limit);
 }
 
 /**
@@ -499,12 +702,22 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
     dbHerbs = onlyActive ? allMockHerbs.filter(d => d.drugflag === '1') : allMockHerbs;
   }
 
+  const idx = getRuntimeIndex(reg);
   const items = [];
   let matched = 0;
+  let packMismatch = 0;
   let tmtMismatch = 0;
   let code24Mismatch = 0;
   let revoked = 0;
   let unregistered = 0;
+
+  const pickBestPackMatch = (drugname, list) => {
+    for (const cand of list) {
+      const cmp = comparePackSize(drugname, cand.packSize);
+      if (cmp.comparable && !cmp.mismatch) return cand;
+    }
+    return null;
+  };
 
   for (const r of dbHerbs) {
     const code24 = cleanCode24(r.drugcode24);
@@ -512,10 +725,19 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
     const drugcode = cleanStr(r.drugcode);
     const drugname = cleanStr(r.drugname);
 
-    // 1. Check REVOKED
-    if (code24 && reg.revokedCodes[code24]) {
+    const activeList = code24 ? (idx.activeByCode24.get(code24) || []) : [];
+    const revokedList = code24 ? (idx.revokedByCode24.get(code24) || []) : [];
+    const tmtActiveList = tmt ? (idx.activeByTmt.get(tmt) || []) : [];
+    const tmtRevokedList = tmt ? (idx.revokedByTmt.get(tmt) || []) : [];
+
+    // 1. Check EXPLICITLY REVOKED (exact TTMTID revoked with no active match, OR code24 only in ยกเลิก)
+    const isTmtExplicitlyRevoked = Boolean(tmt && tmtRevokedList.length > 0 && tmtActiveList.length === 0);
+    const isCode24OnlyRevoked = Boolean(code24 && activeList.length === 0 && revokedList.length > 0);
+    if (isTmtExplicitlyRevoked || isCode24OnlyRevoked) {
       revoked++;
-      const dtam = reg.revokedCodes[code24];
+      const dtam = isTmtExplicitlyRevoked ? tmtRevokedList[0] : revokedList[0];
+      const packInfo = dtam.packSize ? ` ขนาดบรรจุ ${dtam.packSize}` : '';
+      const tmtInfo = dtam.tmtid ? ` (TTMTID ${dtam.tmtid})` : '';
       items.push({
         drugcode,
         drugname,
@@ -525,37 +747,86 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
         status: 'revoked',
         severity: 'danger',
         statusLabel: 'รหัสถูกยกเลิก',
-        message: 'รหัสยา 24 หลักนี้ ถูกกรมการแพทย์แผนไทยฯ สั่งยกเลิกแล้ว (ห้ามใช้เบิกชดเชย)',
+        message: `รหัสยา${tmtInfo}${packInfo} ถูกกรมการแพทย์แผนไทยฯ สั่งยกเลิกแล้ว (ห้ามใช้เบิกชดเชย)`,
         dtamRef: dtam,
+        packCheck: comparePackSize(drugname, dtam.packSize),
         suggestedCode24: '',
         suggestedTmt: ''
       });
       continue;
     }
 
-    // 2. Check 24-digit MATCH
-    if (code24 && reg.byCode24[code24]) {
-      const dtam = reg.byCode24[code24];
-      const dtamTmt = cleanTmt(dtam.tmtid);
-      const isTmtMatch = !tmt || !dtamTmt || tmt === dtamTmt;
+    // 2. Check 24-digit ACTIVE MATCH (supports multi-TTMTID & pack size verification)
+    if (activeList.length > 0) {
+      const exactMatch = tmt ? activeList.find(x => cleanTmt(x.tmtid) === tmt) : null;
 
-      if (isTmtMatch) {
-        matched++;
-        items.push({
-          drugcode,
-          drugname,
-          drugflag: r.drugflag || '1',
-          currentCode24: code24,
-          currentTmt: tmt || dtamTmt,
-          status: 'matched',
-          severity: 'success',
-          statusLabel: 'ตรงกันสมบูรณ์',
-          message: 'รหัส 24 หลักและรหัส TMT ถูกต้องตรงตามบัญชี DTAM',
-          dtamRef: dtam,
-          suggestedCode24: code24,
-          suggestedTmt: dtamTmt
-        });
+      if (exactMatch || !tmt) {
+        const chosen = exactMatch || pickBestPackMatch(drugname, activeList) || activeList[0];
+        const dtamTmt = cleanTmt(chosen.tmtid);
+        const packCmp = comparePackSize(drugname, chosen.packSize);
+
+        if (packCmp.mismatch) {
+          packMismatch++;
+          const activeMatchingPack = pickBestPackMatch(drugname, activeList.filter(x => cleanTmt(x.tmtid) !== dtamTmt));
+          const revokedMatchingPack = pickBestPackMatch(drugname, revokedList);
+          const baseName = drugname.replace(/[\[\(\*].*?[\]\)\*]/g, '').replace(/\d+(?:\.\d+)?\s*(?:ml\.?|มล\.?|g\.?|กรัม)/gi, '').trim().split(/\s+/)[0] || '';
+          const searchHint = [baseName, packCmp.jhcisPack?.value].filter(Boolean).join(' ');
+          const altCandidates = searchHint ? searchRegistry(searchHint, 5).filter(x => !(x.code24 === chosen.code24 && cleanTmt(x.tmtid) === dtamTmt)) : [];
+
+          let msg;
+          if (activeMatchingPack) {
+            msg = `รหัส 24 หลักตรง แต่ TTMTID (${tmt || '-'}) มีขนาดบรรจุ "${chosen.packSize}" ไม่ตรงกับยาใน JHCIS (${packCmp.jhcisPack.raw}) — พบ TTMTID ${activeMatchingPack.tmtid} (${activeMatchingPack.packSize}) ที่ยังใช้งานอยู่`;
+          } else if (revokedMatchingPack) {
+            msg = `TTMTID (${tmt || dtamTmt}) ยังไม่ถูกยกเลิก แต่มีขนาดบรรจุ "${chosen.packSize}" ไม่ตรงกับ JHCIS (${packCmp.jhcisPack.raw}) — ขณะที่รุ่นขนาด "${revokedMatchingPack.packSize}" (TTMTID ${revokedMatchingPack.tmtid}) ของรหัส 24 หลักนี้ถูกยกเลิกแล้ว แสดงว่านำ TTMTID ผิดขนาดมากรอกแทน กรุณาตรวจฉลากยาและค้นหารหัสใหม่ที่ยังไม่ยกเลิก`;
+          } else {
+            msg = `TTMTID (${tmt || dtamTmt}) มีขนาดบรรจุ "${chosen.packSize}" ไม่ตรงกับชื่อยาใน JHCIS (${packCmp.jhcisPack.raw}) — กรุณาตรวจสอบว่ากรอก TTMTID ผิดขนาดบรรจุหรือไม่`;
+          }
+
+          items.push({
+            drugcode,
+            drugname,
+            drugflag: r.drugflag || '1',
+            currentCode24: code24,
+            currentTmt: tmt || dtamTmt,
+            status: 'pack_mismatch',
+            severity: 'warning',
+            statusLabel: 'ขนาดบรรจุ/TTMTID ไม่ตรง',
+            message: msg,
+            dtamRef: chosen,
+            packCheck: {
+              ...packCmp,
+              activeMatchingPack: activeMatchingPack || null,
+              revokedMatchingPack: revokedMatchingPack || null
+            },
+            suggestedCandidates: altCandidates,
+            suggestedCode24: activeMatchingPack ? activeMatchingPack.code24 : '',
+            suggestedTmt: activeMatchingPack ? cleanTmt(activeMatchingPack.tmtid) : ''
+          });
+        } else {
+          matched++;
+          items.push({
+            drugcode,
+            drugname,
+            drugflag: r.drugflag || '1',
+            currentCode24: code24,
+            currentTmt: tmt || dtamTmt,
+            status: 'matched',
+            severity: 'success',
+            statusLabel: 'ตรงกันสมบูรณ์',
+            message: 'รหัส 24 หลักและรหัส TMT ถูกต้องตรงตามบัญชี DTAM',
+            dtamRef: chosen,
+            packCheck: {
+              ...packCmp,
+              revokedSiblings: revokedList.length > 0 ? revokedList : undefined
+            },
+            suggestedCode24: code24,
+            suggestedTmt: dtamTmt
+          });
+        }
       } else {
+        // tmt present but doesn't match any active row for this code24
+        const bestActive = pickBestPackMatch(drugname, activeList) || activeList[0];
+        const dtamTmt = cleanTmt(bestActive.tmtid);
         tmtMismatch++;
         items.push({
           drugcode,
@@ -567,7 +838,9 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
           severity: 'warning',
           statusLabel: 'TMT ไม่ตรง',
           message: `รหัส 24 หลักตรง แต่ TMT ใน JHCIS (${tmt}) ไม่ตรงกับ DTAM (${dtamTmt})`,
-          dtamRef: dtam,
+          dtamRef: bestActive,
+          tmtRefInDtam: tmtActiveList[0] || tmtRevokedList[0] || null,
+          packCheck: comparePackSize(drugname, bestActive.packSize),
           suggestedCode24: code24,
           suggestedTmt: dtamTmt
         });
@@ -576,10 +849,9 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
     }
 
     // 3. Check TMT MATCH (when code24 is wrong or missing)
-    if (tmt && reg.byTmt[tmt] && reg.byTmt[tmt].length > 0) {
+    if (tmtActiveList.length > 0) {
       code24Mismatch++;
-      const suggestedCode = reg.byTmt[tmt][0];
-      const dtam = reg.byCode24[suggestedCode];
+      const dtam = pickBestPackMatch(drugname, tmtActiveList) || tmtActiveList[0];
       items.push({
         drugcode,
         drugname,
@@ -591,7 +863,8 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
         statusLabel: 'รหัส 24 หลักไม่ตรง',
         message: `พบ TMT (${tmt}) ตรงกับ DTAM แต่รหัส 24 หลักใน JHCIS ไม่ตรง`,
         dtamRef: dtam,
-        suggestedCode24: suggestedCode,
+        packCheck: comparePackSize(drugname, dtam.packSize),
+        suggestedCode24: dtam.code24,
         suggestedTmt: tmt
       });
       continue;
@@ -624,6 +897,7 @@ async function auditJhcisHerbs(options = { onlyActive: true }) {
     summary: {
       total: items.length,
       matched,
+      packMismatch,
       tmtMismatch,
       code24Mismatch,
       revoked,

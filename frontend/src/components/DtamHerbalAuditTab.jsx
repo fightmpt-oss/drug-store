@@ -36,7 +36,7 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
   const [statusInfo, setStatusInfo] = useState(null);
   const [auditData, setAuditData] = useState(null);
   const [onlyActive, setOnlyActive] = useState(true); // เฉพาะยาที่ตั้งค่าว่า "มีใช้" (drugflag = '1')
-  const [filter, setFilter] = useState('all'); // 'all', 'matched', 'issues', 'revoked', 'unregistered'
+  const [filter, setFilter] = useState('all'); // 'all', 'matched', 'issues', 'pack_mismatch', 'revoked', 'unregistered'
   const [search, setSearch] = useState('');
 
   // Pagination states
@@ -226,13 +226,16 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
 
   const handlePrepareUpdates = async () => {
     if (!auditData?.items) return;
-    const candidates = auditData.items.filter(item =>
-      (item.status === 'tmt_mismatch' ||
-       item.status === 'code24_mismatch' ||
-       item.status === 'manually_matched' ||
-       (item.status === 'unregistered' && item.suggestedCode24)) &&
-      (item.suggestedCode24 || item.suggestedTmt)
-    );
+    const candidates = auditData.items.filter(item => {
+      const hasNewCode = item.suggestedCode24 && item.suggestedCode24 !== item.currentCode24;
+      const hasNewTmt = item.suggestedTmt && item.suggestedTmt !== item.currentTmt;
+      const eligible = item.status === 'tmt_mismatch' ||
+        item.status === 'code24_mismatch' ||
+        item.status === 'manually_matched' ||
+        (item.status === 'pack_mismatch' && (hasNewCode || hasNewTmt)) ||
+        (item.status === 'unregistered' && item.suggestedCode24);
+      return eligible && (hasNewCode || hasNewTmt);
+    });
     setItemsToUpdate(candidates);
     setGeneratedSqlInfo(null);
     setShowApplyModal(true);
@@ -298,7 +301,8 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
   // Filter logic
   const filteredItems = (auditData?.items || []).filter(item => {
     if (filter === 'matched' && item.status !== 'matched') return false;
-    if (filter === 'issues' && !['tmt_mismatch', 'code24_mismatch', 'revoked'].includes(item.status)) return false;
+    if (filter === 'pack_mismatch' && item.status !== 'pack_mismatch') return false;
+    if (filter === 'issues' && !['tmt_mismatch', 'code24_mismatch', 'pack_mismatch', 'revoked'].includes(item.status)) return false;
     if (filter === 'revoked' && item.status !== 'revoked') return false;
     if (filter === 'unregistered' && item.status !== 'unregistered' && item.status !== 'manually_matched') return false;
 
@@ -405,7 +409,7 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
     );
   };
 
-  const summary = auditData?.summary || { total: 0, matched: 0, tmtMismatch: 0, code24Mismatch: 0, revoked: 0, unregistered: 0 };
+  const summary = auditData?.summary || { total: 0, matched: 0, packMismatch: 0, tmtMismatch: 0, code24Mismatch: 0, revoked: 0, unregistered: 0 };
 
   return (
     <div className="space-y-4 sm:space-y-6">
@@ -568,7 +572,7 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
       </div>
 
       {/* 2. Metric KPI Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 sm:gap-4">
+      <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-3">
         {/* Total */}
         <div 
           onClick={() => setFilter('all')}
@@ -607,6 +611,27 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
             {summary.matched}
           </div>
           <div className="text-[10px] sm:text-[11px] text-emerald-600/80 mt-0.5 font-medium">24 หลัก &amp; TMT ถูกต้อง</div>
+        </div>
+
+        {/* Pack Size / TTMTID Mismatch */}
+        <div
+          onClick={() => setFilter('pack_mismatch')}
+          className={`group p-3.5 sm:p-4 rounded-2xl border transition-all duration-200 transform hover:-translate-y-1 hover:shadow-md cursor-pointer active:translate-y-0 active:scale-[0.99] ${
+            filter === 'pack_mismatch'
+              ? 'bg-amber-600 text-white border-amber-600 shadow-md ring-2 ring-amber-500/25'
+              : 'bg-amber-50/90 text-amber-950 border-amber-300 hover:border-amber-500'
+          }`}
+        >
+          <div className={`text-[11px] sm:text-xs font-extrabold flex items-center gap-1 ${filter === 'pack_mismatch' ? 'text-white' : 'text-amber-800'}`}>
+            <AlertTriangle className={`w-3.5 h-3.5 transition-transform duration-200 group-hover:scale-110 ${filter === 'pack_mismatch' ? 'text-white' : 'text-amber-600'}`} />
+            <span>ขนาดบรรจุไม่ตรง</span>
+          </div>
+          <div className={`text-2xl sm:text-3xl font-black font-mono mt-1 tracking-tight ${filter === 'pack_mismatch' ? 'text-white' : 'text-amber-800'}`}>
+            {summary.packMismatch || 0}
+          </div>
+          <div className={`text-[10px] sm:text-[11px] mt-0.5 font-medium ${filter === 'pack_mismatch' ? 'text-amber-100' : 'text-amber-700/90'}`}>
+            TTMTID กับขนาดไม่ตรง
+          </div>
         </div>
 
         {/* TMT Mismatch */}
@@ -719,7 +744,19 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
                 : 'bg-amber-50 text-amber-800 hover:bg-amber-100'
             }`}
           >
-            มีข้อผิดพลาด ({summary.tmtMismatch + summary.code24Mismatch + summary.revoked})
+            มีข้อผิดพลาด ({(summary.packMismatch || 0) + summary.tmtMismatch + summary.code24Mismatch + summary.revoked})
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFilter('pack_mismatch')}
+            className={`px-3 py-1.5 rounded-xl font-bold text-xs sm:text-sm transition-all cursor-pointer ${
+              filter === 'pack_mismatch'
+                ? 'bg-orange-600 text-white shadow-xs'
+                : 'bg-orange-50 text-orange-800 hover:bg-orange-100'
+            }`}
+          >
+            ขนาดบรรจุไม่ตรง ({summary.packMismatch || 0})
           </button>
 
           <button
@@ -882,6 +919,7 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
                 paginatedItems.map((item, idx) => {
                   const isRevoked = item.status === 'revoked';
                   const isMatched = item.status === 'matched';
+                  const isPackMismatch = item.status === 'pack_mismatch';
                   const isTmtMismatch = item.status === 'tmt_mismatch';
                   const isCode24Mismatch = item.status === 'code24_mismatch';
                   const isUnregistered = item.status === 'unregistered';
@@ -891,7 +929,7 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
                     <tr 
                       key={item.drugcode || idx}
                       className={`hover:bg-slate-50/70 transition-colors ${
-                        isRevoked ? 'bg-rose-50/40' : ''
+                        isRevoked ? 'bg-rose-50/40' : isPackMismatch ? 'bg-amber-50/40' : ''
                       }`}
                     >
                       {/* # */}
@@ -964,19 +1002,50 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
                       {/* DTAM Reference Info */}
                       <td className={fs.tableTd}>
                         {item.dtamRef ? (
-                          <div className="space-y-0.5 text-xs text-slate-600">
+                          <div className="space-y-1 text-xs text-slate-600">
                             <div className="font-bold text-slate-800">
                               {item.dtamRef.tradeName || item.dtamRef.name}
                             </div>
                             <div className="text-[11px] text-slate-500">
                               {item.dtamRef.form} {item.dtamRef.strength ? `• ${item.dtamRef.strength}` : ''}
                             </div>
+                            {item.dtamRef.packSize && (
+                              <div>
+                                <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                  isPackMismatch
+                                    ? 'bg-amber-100 text-amber-900 border-amber-300'
+                                    : 'bg-teal-50 text-teal-800 border-teal-200'
+                                }`}>
+                                  ขนาดบรรจุ: {item.dtamRef.packSize}
+                                </span>
+                              </div>
+                            )}
                             <div className="text-[11px] text-emerald-800 font-medium">
                               ผู้ผลิต: {item.dtamRef.manufacturer || '-'}
                             </div>
                             {item.dtamRef.regNo && (
                               <div className="text-[10px] text-slate-400">
                                 ทะเบียน: {item.dtamRef.regNo}
+                              </div>
+                            )}
+                            {isPackMismatch && (
+                              <div className="mt-1.5 p-2 rounded-xl bg-amber-50 border border-amber-300 text-[11px] text-amber-950 space-y-1">
+                                <div className="font-bold flex items-start gap-1">
+                                  <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0 mt-0.5" />
+                                  <span>
+                                    JHCIS ({item.packCheck?.jhcisPack?.raw || '-'}) ≠ DTAM TTMTID {item.currentTmt} ({item.dtamRef.packSize})
+                                  </span>
+                                </div>
+                                {item.packCheck?.revokedMatchingPack && (
+                                  <div className="text-rose-800 bg-rose-50 border border-rose-200 rounded-lg px-2 py-1 font-semibold">
+                                    รุ่นขนาด {item.packCheck.revokedMatchingPack.packSize} (TTMTID {item.packCheck.revokedMatchingPack.tmtid}) ถูกยกเลิกแล้ว — แสดงว่ากรอก TTMTID ผิดตัว (นำรหัสขนาดอื่นมาใส่แทน)
+                                  </div>
+                                )}
+                                {item.packCheck?.activeMatchingPack && (
+                                  <div className="text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1 font-semibold">
+                                    พบ TTMTID {item.packCheck.activeMatchingPack.tmtid} ขนาด {item.packCheck.activeMatchingPack.packSize} ที่ยังใช้งานอยู่
+                                  </div>
+                                )}
                               </div>
                             )}
                           </div>
@@ -997,6 +1066,12 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
                           <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 text-xs font-bold border border-emerald-200 shadow-2xs">
                             <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                             <span>ตรงสมบูรณ์</span>
+                          </span>
+                        )}
+                        {isPackMismatch && (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-black border border-amber-300 shadow-2xs">
+                            <AlertTriangle className="w-3.5 h-3.5 text-amber-600" />
+                            <span>ขนาดบรรจุไม่ตรง</span>
                           </span>
                         )}
                         {isTmtMismatch && (
@@ -1109,15 +1184,20 @@ export default function DtamHerbalAuditTab({ fs = {}, onSwitchToSqlTab }) {
                 </div>
               ) : (
                 modalSearchResults.map((cand, i) => (
-                  <div key={cand.code24 || i} className="pt-2 pb-2 flex justify-between items-center gap-3 hover:bg-slate-50 px-2 rounded-xl transition-colors">
+                  <div key={`${cand.code24}-${cand.tmtid || i}`} className="pt-2 pb-2 flex justify-between items-center gap-3 hover:bg-slate-50 px-2 rounded-xl transition-colors">
                     <div className="space-y-0.5">
                       <div className="font-bold text-slate-900 text-xs sm:text-sm">
                         {cand.tradeName || cand.name}
                         {cand.tradeName && cand.name !== cand.tradeName ? ` (${cand.name})` : ''}
                       </div>
-                      <div className="text-[11px] text-slate-500 flex flex-wrap gap-2">
+                      <div className="text-[11px] text-slate-500 flex flex-wrap items-center gap-2">
                         <span>{cand.form}</span>
                         {cand.strength && <span>• {cand.strength}</span>}
+                        {cand.packSize && (
+                          <span className="px-1.5 py-0.5 rounded bg-teal-50 border border-teal-200 text-teal-800 font-bold text-[10px]">
+                            ขนาดบรรจุ: {cand.packSize}
+                          </span>
+                        )}
                         <span className="text-emerald-700 font-medium">• {cand.manufacturer}</span>
                       </div>
                       <div className="font-mono text-[11px] text-slate-600 flex gap-3">
