@@ -361,13 +361,13 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
       {/* ==================================================================== */}
       {/* LEFT HERO PANEL (Dashboard Takwang Split-Screen Style)               */}
       {/* ==================================================================== */}
-      <div className="relative z-10 lg:w-1/2 shrink-0 bg-linear-to-br from-slate-950 via-emerald-950 to-teal-950 text-white px-6 py-8 sm:px-10 sm:py-10 lg:px-12 lg:py-12 flex flex-col justify-center overflow-hidden">
+      <div className="relative z-10 lg:w-1/2 shrink-0 bg-linear-to-br from-slate-950 via-emerald-950 to-teal-950 text-white px-6 py-8 sm:px-10 sm:py-10 lg:px-12 xl:px-16 lg:py-12 flex flex-col justify-center overflow-hidden">
         {/* Soft atmospheric glow */}
         <div className="pointer-events-none absolute -top-24 -left-24 w-80 h-80 rounded-full bg-emerald-500/20 blur-3xl" />
         <div className="pointer-events-none absolute -bottom-24 right-0 w-96 h-96 rounded-full bg-teal-400/15 blur-3xl" />
         <div className="pointer-events-none absolute top-1/3 right-10 w-48 h-48 rounded-full bg-sky-400/10 blur-3xl" />
 
-        <div className="relative z-10 max-w-xl mx-auto lg:mx-0 w-full">
+        <div className="relative z-10 max-w-2xl mx-auto w-full">
           {/* Brand + Clickable Version/Update Pill */}
           <div className="flex flex-wrap items-center gap-3.5 mb-6">
             <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-white p-1 shadow-lg shadow-black/25 flex items-center justify-center shrink-0 overflow-hidden">
@@ -415,35 +415,47 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
             {displayPcuCode ? `รหัสหน่วยบริการ: ${displayPcuCode}` : 'JHCIS Drug Store & Stock Card Engine'}
             {setupStatus?.isConnected || isLive ? ' • เชื่อมต่อพร้อมใช้งาน' : ''}
           </div>
-          <p className="text-sm sm:text-[15px] text-slate-200/85 leading-relaxed mb-6">
-            ศูนย์บริหารคลังยา เวชภัณฑ์ บัญชีคุมสต็อกการ์ด และเฝ้าระวังความปลอดภัยด้านยาครบวงจรสำหรับ รพ.สต.
+          <p className="text-sm sm:text-[15px] text-slate-200/85 leading-relaxed mb-6 text-pretty">
+            ศูนย์บริหารคลังยา เวชภัณฑ์ บัญชีคุมสต็อกการ์ด และเฝ้าระวังความปลอดภัยด้านยาครบวงจรสำหรับ <span className="whitespace-nowrap">รพ.สต.</span>
           </p>
 
           {/* 4 Feature Highlights */}
-          <div className="space-y-2.5 mb-6 text-[13px] sm:text-sm text-slate-100/90">
+          <div className="space-y-3 mb-6 text-[13px] sm:text-sm text-slate-100/90 leading-relaxed">
             <div className="flex items-start gap-3">
               <Package className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
-              <span>บัญชีคุมคลังยา (Stock Card) คำนวณยอดยกมา–รับเข้า–จ่ายออก JHCIS และจัดเรียงวันหมดอายุแบบ FEFO</span>
+              <span className="text-pretty">
+                บัญชีคุมคลังยา (Stock Card) คำนวณยอดยกมา–รับเข้า–จ่ายออก JHCIS และเรียงวันหมดอายุแบบ{' '}
+                <span className="whitespace-nowrap font-semibold text-emerald-200">FEFO</span>
+              </span>
             </div>
             <div className="flex items-start gap-3">
               <QrCode className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
-              <span>นำเข้าใบรับยา Excel / PDF อัตโนมัติ และเบิกยาคลังในไปจุดจ่ายยาเคาน์เตอร์ด้วยการสแกน QR Code</span>
+              <span className="text-pretty">
+                นำเข้าใบรับยา Excel / PDF อัตโนมัติ และเบิกยาคลังในไปเคาน์เตอร์ด้วยการสแกน{' '}
+                <span className="whitespace-nowrap font-semibold text-emerald-200">QR Code</span>
+              </span>
             </div>
             <div className="flex items-start gap-3">
               <Activity className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
-              <span>เฝ้าระวังความปลอดภัย Triple Whammy และระบบตรวจความผิดปกติสต็อกทั้งระบบ (Stock Health Audit)</span>
+              <span className="text-pretty">
+                เฝ้าระวังความปลอดภัย Triple Whammy และระบบตรวจความผิดปกติสต็อก{' '}
+                <span className="whitespace-nowrap font-semibold text-emerald-200">(Stock Health Audit)</span>
+              </span>
             </div>
             <div className="flex items-start gap-3">
               <FileCheck2 className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
-              <span>ตรวจสอบ Drug Catalogue สปสช. และรหัสยาสมุนไพร DTAM 24 หลัก พร้อมตรวจสอบขนาดบรรจุอัตโนมัติ</span>
+              <span className="text-pretty">
+                ตรวจสอบ Drug Catalogue สปสช. และรหัสสมุนไพร DTAM 24 หลัก พร้อมเช็กขนาดบรรจุอัตโนมัติ
+              </span>
             </div>
           </div>
 
           {/* Security Banner */}
           <div className="rounded-2xl bg-white/8 border border-emerald-200/20 backdrop-blur-xs p-4 flex items-start gap-3 text-xs sm:text-[13px] text-slate-100/90 leading-relaxed">
             <Lock className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
-            <div>
-              <strong className="text-white">ความปลอดภัยระดับสูงสุด</strong> ระบบทำงานบนเครือข่ายภายในของหน่วยงาน ยืนยันตัวตน 2 ชั้น (รหัสผ่าน JHCIS + 2FA Authenticator) และเชื่อมต่อฐานข้อมูล <code className="text-emerald-200 font-semibold">jhcisdb</code> ในโหมดอ่านอย่างเดียว (Read-Only 100%)
+            <div className="text-pretty">
+              <strong className="text-white">ความปลอดภัยระดับสูงสุด</strong> ระบบทำงานบนเครือข่ายภายในของหน่วยงาน ยืนยันตัวตน 2 ชั้น (รหัสผ่าน JHCIS + 2FA Authenticator) และเชื่อมต่อฐานข้อมูล <code className="text-emerald-200 font-semibold">jhcisdb</code> ในโหมดอ่านอย่างเดียว{' '}
+              <span className="whitespace-nowrap">(Read-Only 100%)</span>
             </div>
           </div>
 
