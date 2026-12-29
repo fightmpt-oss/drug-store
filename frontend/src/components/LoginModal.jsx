@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Package,
   Lock,
@@ -25,6 +25,9 @@ import {
   Activity,
   FileCheck2,
   Sparkles,
+  Download,
+  AlertTriangle,
+  ExternalLink,
   X
 } from 'lucide-react';
 import { api } from '../services/api';
@@ -75,30 +78,181 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
   const [verifyingRecovery, setVerifyingRecovery] = useState(false);
   const [recoveryError, setRecoveryError] = useState(null);
 
-  // Pre-Login Update Status State (Read-Only)
+  // Pre-Login Cloud Update Modal State (Dashboard Takwang style — apply/reinstall allowed on localhost)
   const [publicUpdate, setPublicUpdate] = useState(null);
   const [checkingPublicUpdate, setCheckingPublicUpdate] = useState(false);
   const [showUpdateModal, setShowUpdateModal] = useState(false);
+  const [applyingPublicUpdate, setApplyingPublicUpdate] = useState(false);
+  const [restartingPublicUpdate, setRestartingPublicUpdate] = useState(false);
+  const [publicUpdateProgress, setPublicUpdateProgress] = useState(null);
+  const [publicUpdateNotice, setPublicUpdateNotice] = useState(null);
+  const [showRepoConfig, setShowRepoConfig] = useState(false);
+  const [repoInput, setRepoInput] = useState('fightmpt-oss/drug-store');
+  const [savingUpdateConfig, setSavingUpdateConfig] = useState(false);
+  const publicPollRef = useRef(null);
+
+  const stopPublicProgressPoll = () => {
+    if (publicPollRef.current) {
+      clearInterval(publicPollRef.current);
+      publicPollRef.current = null;
+    }
+  };
 
   // ตรวจสอบการเชื่อมต่อฐานข้อมูล + สถานะเวอร์ชันก่อนเสมอเมื่อเปิดระบบ
   useEffect(() => {
     checkInitialConnection();
     api.getPublicUpdateStatus()
       .then((res) => {
-        if (res && res.success) setPublicUpdate(res);
+        if (res && res.success) {
+          setPublicUpdate(res);
+          if (res.repo) setRepoInput(res.repo);
+        }
       })
       .catch(() => {});
+    return () => stopPublicProgressPoll();
   }, []);
 
   const handleCheckPublicUpdate = async () => {
     setCheckingPublicUpdate(true);
+    setPublicUpdateNotice(null);
     try {
       const res = await api.checkPublicUpdates();
-      if (res && res.success) setPublicUpdate(res);
+      if (res && res.success) {
+        setPublicUpdate(res);
+        if (res.repo) setRepoInput(res.repo);
+      }
     } catch (e) {
-      // keep existing state cleanly
+      setPublicUpdateNotice({ type: 'warning', message: e.message || 'ตรวจสอบอัปเดตไม่สำเร็จ' });
     } finally {
       setCheckingPublicUpdate(false);
+    }
+  };
+
+  const waitForPublicServerRestart = () => {
+    setRestartingPublicUpdate(true);
+    let attempts = 0;
+    const poll = async () => {
+      attempts += 1;
+      try {
+        const res = await fetch('/api/health', { cache: 'no-store' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data && data.status === 'ok') {
+            window.location.reload();
+            return;
+          }
+        }
+      } catch (e) {}
+      if (attempts < 24) {
+        setTimeout(poll, 1500);
+      } else {
+        setRestartingPublicUpdate(false);
+        setPublicUpdateNotice({
+          type: 'warning',
+          message: 'รีสตาร์ทเซิร์ฟเวอร์ใช้เวลานานกว่าปกติ กรุณารอสักครู่แล้วกดรีเฟรชหน้าเว็บ (F5)'
+        });
+      }
+    };
+    setTimeout(poll, 1800);
+  };
+
+  const handleApplyPublicUpdate = async (force = false) => {
+    const targetVer = publicUpdate?.latestVersion || publicUpdate?.currentVersion || 'ล่าสุด';
+    const msg = force
+      ? `ยืนยันดาวน์โหลดและติดตั้งทับเวอร์ชันล่าสุด (v${targetVer}) ใช่หรือไม่?\n\n• ระบบจะสำรองข้อมูลอัตโนมัติก่อนติดตั้ง\n• ไฟล์ config.json, mappings.json และข้อมูลคลังยาเดิมจะไม่ถูกเขียนทับ`
+      : `ยืนยันอัพเดทระบบเป็นเวอร์ชัน v${targetVer} ใช่หรือไม่?\n\n• ระบบจะสำรองข้อมูลอัตโนมัติก่อนอัพเดท\n• ข้อมูลคลังยาเดิมทั้งหมดจะยังอยู่ครบ 100%\n• เซิร์ฟเวอร์จะรีสตาร์ทอัตโนมัติหลังติดตั้งเสร็จ`;
+    if (!window.confirm(msg)) return;
+
+    setApplyingPublicUpdate(true);
+    setPublicUpdateNotice(null);
+    setPublicUpdateProgress({
+      state: 'checking',
+      step: 1,
+      totalSteps: 7,
+      percent: 5,
+      label: 'กำลังเชื่อมต่อ GitHub Releases...',
+      detail: `v${targetVer}`,
+      downloadedMb: 0,
+      totalMb: 0
+    });
+    stopPublicProgressPoll();
+    publicPollRef.current = setInterval(async () => {
+      try {
+        const prog = await api.getPublicUpdateProgress();
+        if (prog && prog.success) {
+          setPublicUpdateProgress(prog);
+        }
+      } catch (e) {}
+    }, 350);
+
+    try {
+      const res = await api.applyPublicUpdate(force);
+      if (res && res.success && res.restarting) {
+        stopPublicProgressPoll();
+        setPublicUpdateProgress({
+          state: 'restarting',
+          step: 7,
+          totalSteps: 7,
+          percent: 100,
+          label: 'ติดตั้งเสร็จสมบูรณ์ กำลังรีสตาร์ทเซิร์ฟเวอร์...',
+          detail: `v${res.toVersion || targetVer}`
+        });
+        waitForPublicServerRestart();
+      } else if (res && res.requiresFullInstaller) {
+        setPublicUpdateNotice({
+          type: 'warning',
+          message: res.message || 'เวอร์ชันนี้ต้องใช้ตัวติดตั้งเต็ม Setup_JHCIS_DrugStore.exe',
+          exeUrl: res.exeUrl || publicUpdate?.exeUrl || null
+        });
+      } else if (res && res.success && res.alreadyLatest) {
+        setPublicUpdateNotice({ type: 'success', message: res.message });
+      } else {
+        setPublicUpdateNotice({ type: 'warning', message: res?.message || 'อัพเดทไม่สำเร็จ' });
+      }
+    } catch (err) {
+      setPublicUpdateNotice({ type: 'warning', message: err.message || 'เกิดข้อผิดพลาดระหว่างอัพเดท' });
+    } finally {
+      stopPublicProgressPoll();
+      setApplyingPublicUpdate(false);
+    }
+  };
+
+  const handleTogglePublicAutoUpdate = async (nextVal) => {
+    if (!publicUpdate?.isLocal) return;
+    setSavingUpdateConfig(true);
+    try {
+      const res = await api.savePublicUpdateConfig({ autoUpdateOnLaunch: nextVal });
+      if (res && res.success) {
+        setPublicUpdate(prev => ({ ...(prev || {}), autoUpdateOnLaunch: res.autoUpdateOnLaunch }));
+        setPublicUpdateNotice({ type: 'success', message: 'บันทึกการตั้งค่าอัพเดทอัตโนมัติแล้ว' });
+      } else {
+        setPublicUpdateNotice({ type: 'warning', message: res?.message || 'บันทึกการตั้งค่าไม่สำเร็จ' });
+      }
+    } catch (err) {
+      setPublicUpdateNotice({ type: 'warning', message: err.message });
+    } finally {
+      setSavingUpdateConfig(false);
+    }
+  };
+
+  const handleSavePublicRepo = async () => {
+    if (!publicUpdate?.isLocal) return;
+    setSavingUpdateConfig(true);
+    setPublicUpdateNotice(null);
+    try {
+      const res = await api.savePublicUpdateConfig({ updateRepo: repoInput });
+      if (res && res.success) {
+        setRepoInput(res.repo);
+        setPublicUpdate(prev => ({ ...(prev || {}), repo: res.repo }));
+        setPublicUpdateNotice({ type: 'success', message: `บันทึก Repo (${res.repo}) แล้ว กำลังตรวจสอบเวอร์ชันใหม่...` });
+        await handleCheckPublicUpdate();
+      } else {
+        setPublicUpdateNotice({ type: 'warning', message: res?.message || 'บันทึก Repo ไม่สำเร็จ' });
+      }
+    } catch (err) {
+      setPublicUpdateNotice({ type: 'warning', message: err.message });
+    } finally {
+      setSavingUpdateConfig(false);
     }
   };
 
@@ -1158,91 +1312,321 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
         </footer>
       </div>
 
-      {/* Pre-Login Cloud Update Status Modal (Read-Only) */}
-      {showUpdateModal && (
-        <div className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
-                  publicUpdate?.hasUpdate ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
-                }`}>
-                  <CloudDownload className="w-5 h-5" />
-                </div>
+      {/* Pre-Login Cloud Update Modal (Dashboard Takwang style — 1-click update / reinstall on localhost) */}
+      {showUpdateModal && (() => {
+        const isBusy = applyingPublicUpdate || restartingPublicUpdate;
+        const pct = Math.max(0, Math.min(100, Number(publicUpdateProgress?.percent) || 0));
+        const activeStep = Number(publicUpdateProgress?.step) || 1;
+        const stageNum = activeStep <= 2 ? 1 : (activeStep <= 5 ? 2 : 3);
+        const autoOn = publicUpdate?.autoUpdateOnLaunch !== false;
+        const canApplyHere = Boolean(publicUpdate?.isLocal);
+        const buildDisplay = publicUpdate?.currentBuildNumber
+          ? `Build #${publicUpdate.currentBuildNumber}${publicUpdate?.currentGitSha ? ` · ${publicUpdate.currentGitSha}` : ''}`
+          : (publicUpdate?.currentGitSha || displayVerLabel);
+
+        return (
+          <div className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 max-w-lg w-full overflow-hidden">
+              {/* Header */}
+              <div className="px-6 pt-5 pb-4 flex items-start justify-between gap-3">
                 <div>
-                  <h3 className="text-base font-extrabold text-slate-900">ตรวจสอบเวอร์ชันระบบ</h3>
-                  <div className="text-xs text-slate-500">GitHub Auto-Update ({publicUpdate?.repo || 'fightmpt-oss/drug-store'})</div>
+                  <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-sky-600">
+                    <RefreshCw className={`w-3.5 h-3.5 ${checkingPublicUpdate || isBusy ? 'animate-spin' : ''}`} />
+                    <span>ระบบอัพเดทโปรแกรมอัตโนมัติ</span>
+                  </div>
+                  <h3 className="text-lg sm:text-xl font-black text-slate-900 mt-0.5 flex items-center gap-2">
+                    <span>🚀 ตรวจสอบและอัพเดทเวอร์ชันใหม่</span>
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => setShowUpdateModal(false)}
+                  className="w-8 h-8 rounded-full bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-500 flex items-center justify-center transition-colors cursor-pointer"
+                  title="ปิดหน้าต่าง"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="px-6 pb-5 space-y-3.5">
+                {/* 2x2 Info Strip */}
+                <div className="rounded-2xl bg-slate-50 border border-slate-200 p-3.5 grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-500 whitespace-nowrap">เวอร์ชันปัจจุบันที่ใช้งาน:</span>
+                    <span className="px-2 py-0.5 rounded-full bg-sky-600 text-white font-bold text-[11px] tabular-nums">
+                      {displayVerLabel}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="text-slate-500 whitespace-nowrap">ตำแหน่งโปรแกรม:</span>
+                    <span
+                      className="font-mono text-[11px] text-slate-800 font-semibold truncate"
+                      title={publicUpdate?.installPath || ''}
+                    >
+                      {publicUpdate?.installPath || 'C:\\Drug Store'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-slate-500 whitespace-nowrap">แหล่งอัปเดต:</span>
+                    <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700 font-semibold text-[11px]">
+                      GitHub Releases (ZIP)
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between sm:justify-end gap-2">
+                    <span className="text-slate-500 whitespace-nowrap">อัพเดทอัตโนมัติ:</span>
+                    <button
+                      type="button"
+                      disabled={!canApplyHere || savingUpdateConfig || isBusy}
+                      onClick={() => handleTogglePublicAutoUpdate(!autoOn)}
+                      title={canApplyHere ? 'เปิด/ปิดอัปเดตอัตโนมัติเมื่อเปิดโปรแกรม' : 'แก้ไขได้เฉพาะจากเครื่อง Server (localhost)'}
+                      className="inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                    >
+                      <span className={`font-bold text-[11px] ${autoOn ? 'text-emerald-600' : 'text-slate-500'}`}>
+                        {autoOn ? 'เปิด' : 'ปิด'}
+                      </span>
+                      <span className={`relative inline-flex h-5 w-9 rounded-full transition-colors ${autoOn ? 'bg-emerald-500' : 'bg-slate-300'}`}>
+                        <span className={`inline-block h-4 w-4 rounded-full bg-white shadow transform transition-transform mt-0.5 ${autoOn ? 'translate-x-4.5' : 'translate-x-0.5'}`} />
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                {/* Inline Notice */}
+                {publicUpdateNotice && (
+                  <div className={`p-3 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ${
+                    publicUpdateNotice.type === 'success'
+                      ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                      : 'bg-amber-50 border-amber-200 text-amber-900'
+                  }`}>
+                    <span className="font-medium">{publicUpdateNotice.message}</span>
+                    {publicUpdateNotice.exeUrl && (
+                      <a
+                        href={publicUpdateNotice.exeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-600 text-white font-bold text-[11px] hover:bg-sky-700"
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>โหลดตัวติดตั้ง (.exe)</span>
+                      </a>
+                    )}
+                  </div>
+                )}
+
+                {/* Main Center Card */}
+                <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                  {isBusy ? (
+                    <div className="text-center space-y-3">
+                      <div className="w-10 h-10 border-4 border-sky-600 border-t-transparent rounded-full animate-spin mx-auto" />
+                      <div>
+                        <div className="text-base font-extrabold text-slate-900">
+                          {restartingPublicUpdate ? 'กำลังรีสตาร์ทเซิร์ฟเวอร์เป็นเวอร์ชันใหม่...' : 'กำลังติดตั้งไฟล์และอัปเดตระบบ...'}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-0.5">
+                          {publicUpdateProgress?.detail || 'กำลังตรวจสอบและติดตั้งแพ็กอัปเดต...'}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 text-left">
+                        <div className="flex items-center justify-between text-xs font-bold text-sky-700 gap-2">
+                          <span className="truncate">{publicUpdateProgress?.label || 'กำลังดำเนินการ...'}</span>
+                          <span className="tabular-nums shrink-0">{pct}%</span>
+                        </div>
+                        <div className="w-full h-2.5 rounded-full bg-slate-100 border border-slate-200 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-sky-500 to-emerald-500 transition-all duration-300"
+                            style={{ width: `${pct}%` }}
+                          />
+                        </div>
+                        {publicUpdateProgress?.state === 'downloading' && Number(publicUpdateProgress?.downloadedMb) > 0 && (
+                          <div className="text-[11px] text-right font-semibold text-emerald-700 tabular-nums">
+                            {Number(publicUpdateProgress.downloadedMb).toFixed(2)}
+                            {Number(publicUpdateProgress?.totalMb) > 0 ? ` / ${Number(publicUpdateProgress.totalMb).toFixed(2)} MB` : ' MB'}
+                          </div>
+                        )}
+                      </div>
+
+                      <ul className="text-left text-xs space-y-1.5 pt-1 text-slate-600">
+                        {[
+                          { n: 1, text: '1. ดาวน์โหลดแพ็กอัปเดตจาก GitHub Releases' },
+                          { n: 2, text: '2. ตรวจความสมบูรณ์ SHA-256 และสำรองข้อมูลอัตโนมัติ' },
+                          { n: 3, text: '3. ติดตั้งไฟล์โปรแกรมใหม่และรีสตาร์ท (รักษา config.json เดิม)' }
+                        ].map(item => (
+                          <li key={item.n} className={`flex items-center gap-2 ${
+                            stageNum > item.n ? 'text-emerald-700 font-semibold' : stageNum === item.n ? 'text-sky-700 font-bold' : 'text-slate-400'
+                          }`}>
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${
+                              stageNum > item.n ? 'bg-emerald-500' : stageNum === item.n ? 'bg-sky-500 animate-pulse' : 'bg-slate-300'
+                            }`} />
+                            <span>{item.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+
+                      <div className="rounded-xl bg-amber-50 border border-amber-200 px-3 py-2 text-[11px] text-amber-900 flex items-center gap-2 text-left">
+                        <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                        <span><strong>คำแนะนำ:</strong> กรุณาอย่าเพิ่งปิดหน้าต่างนี้จนกว่าการติดตั้งจะครบ 100%</span>
+                      </div>
+                    </div>
+                  ) : publicUpdate?.hasUpdate ? (
+                    <div className="space-y-3 text-center">
+                      <div className="w-12 h-12 rounded-full bg-sky-100 text-sky-600 flex items-center justify-center mx-auto">
+                        <CloudDownload className="w-6 h-6" />
+                      </div>
+                      <div>
+                        <div className="text-base sm:text-lg font-black text-slate-900">
+                          พบเวอร์ชันใหม่พร้อมอัพเดท: {latestVerLabel}
+                        </div>
+                        <div className="text-xs text-slate-500 mt-1">
+                          เวอร์ชันปัจจุบัน {displayVerLabel} → เวอร์ชันล่าสุด {latestVerLabel}
+                          {publicUpdate?.zipSize ? ` • ${(publicUpdate.zipSize / 1048576).toFixed(2)} MB` : ''}
+                        </div>
+                      </div>
+
+                      {publicUpdate?.releaseNotes && (
+                        <pre className="text-left bg-slate-50 border border-slate-200 rounded-xl p-3 text-[11px] text-slate-700 whitespace-pre-wrap font-sans max-h-32 overflow-y-auto">
+                          {publicUpdate.releaseNotes}
+                        </pre>
+                      )}
+
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        {canApplyHere ? (
+                          <button
+                            type="button"
+                            onClick={() => handleApplyPublicUpdate(false)}
+                            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-xs transition-colors cursor-pointer"
+                          >
+                            <Download className="w-4 h-4" />
+                            <span>อัพเดทเป็น {latestVerLabel} ทันที</span>
+                          </button>
+                        ) : (
+                          <div className="w-full text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-2.5">
+                            เครื่องนี้เปิดผ่านเครือข่าย LAN — กรุณาเข้าสู่ระบบด้วยบัญชี <strong>Admin</strong> เพื่อกดอัพเดทในเมนู <strong>ตั้งค่า JHCIS</strong> หรือเปิดหน้านี้บนเครื่อง Server
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleCheckPublicUpdate}
+                          disabled={checkingPublicUpdate}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingPublicUpdate ? 'animate-spin' : ''}`} />
+                          <span>{checkingPublicUpdate ? 'กำลังตรวจ...' : 'ตรวจสอบใหม่อีกครั้ง'}</span>
+                        </button>
+                        {publicUpdate?.htmlUrl && (
+                          <a
+                            href={publicUpdate.htmlUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1 text-[11px] text-sky-700 hover:underline font-semibold"
+                          >
+                            <span>ดู Release บน GitHub</span>
+                            <ExternalLink className="w-3 h-3" />
+                          </a>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="text-center space-y-3 py-1">
+                      <div className={`w-12 h-12 rounded-full flex items-center justify-center mx-auto ${
+                        publicUpdate?.offline || publicUpdate?.error ? 'bg-amber-100 text-amber-600' : 'bg-emerald-100 text-emerald-600'
+                      }`}>
+                        {publicUpdate?.offline || publicUpdate?.error ? (
+                          <AlertTriangle className="w-6 h-6" />
+                        ) : (
+                          <Check className="w-6 h-6" />
+                        )}
+                      </div>
+                      <div className="space-y-1">
+                        <div className="text-base sm:text-lg font-black text-slate-900 leading-snug">
+                          {publicUpdate?.offline || publicUpdate?.error
+                            ? 'ไม่สามารถเชื่อมต่อ GitHub ได้ในขณะนี้'
+                            : 'ตอนนี้ระบบบริหารคลังยา รพ.สต. ของคุณเป็นเวอร์ชันล่าสุดแล้ว 🎉'}
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {publicUpdate?.offline || publicUpdate?.error
+                            ? `(${publicUpdate.error || 'ตรวจสอบอินเทอร์เน็ต'}) — ยังใช้งานได้ตามปกติ`
+                            : `ระบบของคุณเป็นเวอร์ชัน ${displayVerLabel} ซึ่งเป็นเวอร์ชันใหม่ล่าสุด`}
+                        </div>
+                        <div className="text-[11px] text-slate-400 font-mono">
+                          รหัสบิลด์ปัจจุบัน: {buildDisplay}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={handleCheckPublicUpdate}
+                          disabled={checkingPublicUpdate}
+                          className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 disabled:opacity-60 text-slate-700 text-xs font-bold transition-colors cursor-pointer"
+                        >
+                          <RefreshCw className={`w-3.5 h-3.5 ${checkingPublicUpdate ? 'animate-spin' : ''}`} />
+                          <span>{checkingPublicUpdate ? 'กำลังตรวจ...' : 'ตรวจสอบใหม่อีกครั้ง'}</span>
+                        </button>
+                        {canApplyHere && (
+                          <button
+                            type="button"
+                            onClick={() => handleApplyPublicUpdate(true)}
+                            disabled={checkingPublicUpdate}
+                            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:opacity-60 text-sky-700 text-xs font-bold transition-colors cursor-pointer"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>อัพเดทซ้ำ / ติดตั้งทับเวอร์ชันล่าสุด</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Collapsible GitHub Release Repo Settings */}
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setShowRepoConfig(v => !v)}
+                    className="w-full px-3.5 py-2.5 flex items-center justify-between text-left text-[11px] font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                  >
+                    <span>{showRepoConfig ? '▲' : '▼'} ตั้งค่า GitHub Release Repo (สำหรับเครื่องติดตั้ง .exe ที่ไม่มี Git)</span>
+                  </button>
+                  {showRepoConfig && (
+                    <div className="px-3.5 pb-3 pt-1 flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={repoInput}
+                        disabled={!canApplyHere || savingUpdateConfig || isBusy}
+                        onChange={(e) => setRepoInput(e.target.value)}
+                        placeholder="fightmpt-oss/drug-store"
+                        className="flex-1 min-w-0 px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono text-[11px] text-slate-800 disabled:opacity-60"
+                      />
+                      <button
+                        type="button"
+                        disabled={!canApplyHere || savingUpdateConfig || isBusy}
+                        onClick={handleSavePublicRepo}
+                        className="px-3 py-1.5 rounded-lg bg-white hover:bg-slate-100 disabled:opacity-50 border border-slate-300 text-slate-800 text-[11px] font-bold whitespace-nowrap cursor-pointer"
+                      >
+                        {savingUpdateConfig ? 'กำลังบันทึก...' : 'บันทึก Repo'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Footer */}
+                <div className="flex justify-end pt-1">
+                  <button
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => setShowUpdateModal(false)}
+                    className="px-4 py-2 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 disabled:opacity-40 text-slate-700 text-xs font-bold cursor-pointer"
+                  >
+                    ปิดหน้าต่าง
+                  </button>
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={() => setShowUpdateModal(false)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
-                title="ปิดหน้าต่าง"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2.5 text-xs">
-              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
-                <div className="text-slate-500 font-semibold">เวอร์ชันปัจจุบัน</div>
-                <div className="text-sm font-black text-slate-900 mt-0.5 tabular-nums">{displayVerLabel}</div>
-              </div>
-              <div className={`p-3 rounded-xl border ${
-                publicUpdate?.hasUpdate ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'
-              }`}>
-                <div className={publicUpdate?.hasUpdate ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
-                  ล่าสุดบน GitHub
-                </div>
-                <div className={`text-sm font-black mt-0.5 tabular-nums ${
-                  publicUpdate?.hasUpdate ? 'text-amber-900' : 'text-emerald-900'
-                }`}>
-                  {latestVerLabel}
-                </div>
-              </div>
-            </div>
-
-            {publicUpdate?.hasUpdate ? (
-              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
-                พบเวอร์ชันใหม่ <strong>{latestVerLabel}</strong> บน GitHub!
-                <br />
-                • เปิดผ่าน <strong>1-START.bat / แอปเดสก์ท็อป</strong> ระบบจะอัปเดตให้เองตอนเปิดเครื่อง (ถ้าเปิดอัปเดตอัตโนมัติไว้)
-                <br />
-                • หรือเข้าสู่ระบบด้วยบัญชี <strong>Admin</strong> แล้วกดอัปเดตในเมนู <strong>ตั้งค่า JHCIS</strong>
-              </div>
-            ) : (
-              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                <span>
-                  {publicUpdate?.error
-                    ? `ตรวจสอบ GitHub ออนไลน์ไม่ได้ชั่วคราว (${publicUpdate.error}) — ยังใช้งานได้ตามปกติ`
-                    : 'ระบบของคุณเป็นเวอร์ชันล่าสุดแล้ว'}
-                </span>
-              </div>
-            )}
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={handleCheckPublicUpdate}
-                disabled={checkingPublicUpdate}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${checkingPublicUpdate ? 'animate-spin' : ''}`} />
-                <span>{checkingPublicUpdate ? 'กำลังตรวจ...' : 'ตรวจเวอร์ชันใหม่'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setShowUpdateModal(false)}
-                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
-              >
-                ปิด
-              </button>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

@@ -842,7 +842,7 @@ async function applyUpdateFromZip({
   }
 }
 
-async function downloadAndApplyLatest({ actor = 'admin', mode = 'web' } = {}) {
+async function downloadAndApplyLatest({ actor = 'admin', mode = 'web', force = false } = {}) {
   if (updateInProgress) {
     return { success: false, message: 'ระบบกำลังดำเนินการอัปเดตอยู่ กรุณารอสักครู่' };
   }
@@ -875,7 +875,7 @@ async function downloadAndApplyLatest({ actor = 'admin', mode = 'web' } = {}) {
         message: msg
       };
     }
-    if (!check.hasUpdate) {
+    if (!check.hasUpdate && !force) {
       setUpdateProgress({
         state: 'done',
         step: 7,
@@ -1024,6 +1024,7 @@ function scheduleServerRestart(port) {
 module.exports = {
   APP_ROOT,
   DEFAULT_REPO,
+  REPO_RE,
   getCurrentVersion,
   getLocalBuildInfo,
   getDependenciesHash,

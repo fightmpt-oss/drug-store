@@ -9,20 +9,29 @@ const router = express.Router();
 const { getConfig, saveConfig, testConnection, getMode, isLive } = require('../config/db');
 const updaterService = require('../services/updaterService');
 
-function sanitizePublicUpdateInfo(info = {}, cfg = {}) {
+function sanitizePublicUpdateInfo(info = {}, cfg = {}, req = null) {
   return {
     success: true,
     currentVersion: info.currentVersion || updaterService.getCurrentVersion(),
     currentBuildNumber: info.currentBuildNumber || 0,
+    currentGitSha: info.currentGitSha || '',
     hasUpdate: Boolean(info.hasUpdate),
+    noReleaseYet: Boolean(info.noReleaseYet),
+    offline: Boolean(info.offline),
     latestVersion: info.latestVersion || info.currentVersion || updaterService.getCurrentVersion(),
     latestBuildNumber: info.latestBuildNumber || 0,
-    publishedAt: info.publishedAt || null,
-    releaseNotes: info.releaseNotes || '',
-    repo: info.repo || cfg.updateRepo || 'fightmpt-oss/drug-store',
+    latestGitSha: info.latestGitSha || '',
+    publishedAt: info.release?.publishedAt || info.publishedAt || null,
+    releaseNotes: info.release?.body || info.releaseNotes || '',
+    zipSize: info.release?.zipSize || 0,
+    htmlUrl: info.release?.htmlUrl || null,
+    exeUrl: info.release?.exeUrl || null,
+    repo: info.updateRepo || cfg.updateRepo || updaterService.DEFAULT_REPO,
+    installPath: updaterService.APP_ROOT,
     autoUpdateOnLaunch: cfg.autoUpdateOnLaunch !== false,
-    checkedAt: info.checkedAt || new Date().toISOString(),
-    error: info.error || null
+    isLocal: req ? isLocalRequest(req) : false,
+    checkedAt: info.lastCheckedAt || new Date().toISOString(),
+    error: info.checkError || info.error || null
   };
 }
 
@@ -142,9 +151,9 @@ router.get('/update-status', async (req, res) => {
   const cfg = getConfig();
   try {
     const info = await updaterService.checkForUpdates({ force: false, timeoutMs: 3500 });
-    return res.json(sanitizePublicUpdateInfo(info, cfg));
+    return res.json(sanitizePublicUpdateInfo(info, cfg, req));
   } catch (err) {
-    return res.json(sanitizePublicUpdateInfo({ error: err.message }, cfg));
+    return res.json(sanitizePublicUpdateInfo({ error: err.message }, cfg, req));
   }
 });
 
@@ -152,9 +161,107 @@ router.post('/update-check', async (req, res) => {
   const cfg = getConfig();
   try {
     const info = await updaterService.checkForUpdates({ force: true, timeoutMs: 7000 });
-    return res.json(sanitizePublicUpdateInfo(info, cfg));
+    return res.json(sanitizePublicUpdateInfo(info, cfg, req));
   } catch (err) {
-    return res.json(sanitizePublicUpdateInfo({ error: err.message }, cfg));
+    return res.json(sanitizePublicUpdateInfo({ error: err.message }, cfg, req));
+  }
+});
+
+// ความคืบหน้าการอัปเดตแบบเรียลไทม์ก่อนเข้าสู่ระบบ (non-sensitive %)
+router.get('/update-progress', (req, res) => {
+  return res.json({
+    success: true,
+    ...updaterService.getUpdateProgress()
+  });
+});
+
+// สั่งอัปเดต/ติดตั้งทับเวอร์ชันล่าสุดได้จากหน้า Login เฉพาะเครื่อง Server (localhost) เท่านั้น
+router.post('/update-apply', async (req, res) => {
+  if (!isLocalRequest(req)) {
+    return res.status(403).json({
+      success: false,
+      code: 'LOCAL_ONLY',
+      message: 'การกดอัปเดตจากหน้าเข้าสู่ระบบทำได้เฉพาะจากเครื่องเซิร์ฟเวอร์ (localhost) เท่านั้น — เครื่องอื่นกรุณาเข้าสู่ระบบด้วยบัญชี Admin'
+    });
+  }
+  try {
+    const force = Boolean(req.body?.force);
+    const result = await updaterService.downloadAndApplyLatest({
+      actor: 'localhost-prelogin',
+      mode: 'web',
+      force
+    });
+
+    if (result.requiresFullInstaller) {
+      return res.json({ success: false, ...result });
+    }
+    if (!result.success) {
+      return res.status(result.offline ? 503 : 400).json(result);
+    }
+    if (result.alreadyLatest) {
+      return res.json(result);
+    }
+
+    const cfg = getConfig();
+    const port = Number(process.env.PORT) || Number(cfg.appPort) || 5050;
+    res.on('finish', () => {
+      setTimeout(() => {
+        updaterService.scheduleServerRestart(port);
+        process.exit(0);
+      }, 600);
+    });
+
+    return res.json({
+      success: true,
+      restarting: true,
+      ...result,
+      message: `อัปเดตเป็นเวอร์ชัน v${result.toVersion} สำเร็จแล้ว! กำลังรีสตาร์ทเซิร์ฟเวอร์อัตโนมัติ...`
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// ตั้งค่า autoUpdateOnLaunch และ updateRepo จากหน้า Login (localhost only)
+router.post('/update-config', async (req, res) => {
+  if (!isLocalRequest(req)) {
+    return res.status(403).json({
+      success: false,
+      code: 'LOCAL_ONLY',
+      message: 'การแก้ไขแหล่งอัปเดตทำได้เฉพาะจากเครื่องเซิร์ฟเวอร์ (localhost) เท่านั้น'
+    });
+  }
+  try {
+    const patch = {};
+    if (req.body?.autoUpdateOnLaunch !== undefined) {
+      patch.autoUpdateOnLaunch = Boolean(req.body.autoUpdateOnLaunch);
+    }
+    if (req.body?.updateRepo !== undefined) {
+      let rawRepo = String(req.body.updateRepo || '').trim();
+      const ghMatch = rawRepo.match(/github\.com\/([a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+)/i);
+      if (ghMatch && ghMatch[1]) {
+        rawRepo = ghMatch[1].replace(/\.git$/i, '');
+      }
+      if (!updaterService.REPO_RE.test(rawRepo)) {
+        return res.status(400).json({
+          success: false,
+          message: 'รูปแบบ GitHub Repo ไม่ถูกต้อง (ตัวอย่าง: fightmpt-oss/drug-store)'
+        });
+      }
+      patch.updateRepo = rawRepo;
+    }
+    if (Object.keys(patch).length === 0) {
+      return res.status(400).json({ success: false, message: 'ไม่มีข้อมูลที่ต้องการบันทึก' });
+    }
+    const updated = await saveConfig(patch, 'localhost-prelogin');
+    return res.json({
+      success: true,
+      autoUpdateOnLaunch: updated.autoUpdateOnLaunch !== false,
+      repo: updated.updateRepo || updaterService.DEFAULT_REPO,
+      message: 'บันทึกการตั้งค่าอัปเดตเรียบร้อยแล้ว'
+    });
+  } catch (err) {
+    return res.status(500).json({ success: false, message: err.message });
   }
 });
 

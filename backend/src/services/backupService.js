@@ -98,7 +98,7 @@ function setBackupDirectory(newDir, { copyExisting = false, actor = 'admin' } = 
     try {
       const entries = fs.readdirSync(oldDir);
       entries.forEach(name => {
-        if (!name.endsWith('.json') && !name.endsWith('.xls') && !name.endsWith('.xlsx')) return;
+        if (!name.endsWith('.json') && !name.endsWith('.xls') && !name.endsWith('.xlsx') && !name.endsWith('.db') && !name.endsWith('.sql')) return;
         const src = path.join(oldDir, name);
         const dst = path.join(resolved, name);
         try {
@@ -112,6 +112,11 @@ function setBackupDirectory(newDir, { copyExisting = false, actor = 'admin' } = 
   }
 
   db.setBackupDirConfig(resolved);
+  try {
+    const dualDbSyncService = require('./dualDbSyncService');
+    dualDbSyncService.ensureVisibleBackupStructure(resolved);
+    dualDbSyncService.syncLocalJsonToSqlite(null, { propagateDeletes: false, dbPath: dualDbSyncService.getSqliteDbPath(resolved) });
+  } catch (e) {}
   console.log(`[BACKUP] 📁 เปลี่ยนโฟลเดอร์สำรองข้อมูลหลักโดย ${actor}: ${resolved} (copied=${copiedFiles})`);
   return {
     backupDir: resolved,
@@ -1560,6 +1565,9 @@ function restoreFromSnapshotObject(rawSnapshot, { actor = 'admin', includeConfig
     if (includeConfig && typeof db.reloadConfig === 'function') {
       Promise.resolve(db.reloadConfig()).catch(() => {});
     }
+  } catch (e) {}
+  try {
+    require('./dualDbSyncService').triggerDualDbSync('all', { propagateDeletes: true });
   } catch (e) {}
 
   const modeLabels = {

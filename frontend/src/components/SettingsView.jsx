@@ -77,6 +77,13 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   const [updateProgress, setUpdateProgress] = useState(null);
   const updatePollRef = useRef(null);
 
+  // State สำหรับฐานข้อมูลคู่ (SQLite + MySQL drugstore_data) & โฟลเดอร์ Auto_Daily / Manual
+  const [dualDbStatus, setDualDbStatus] = useState(null);
+  const [dualDbLoading, setDualDbLoading] = useState(false);
+  const [dualDbActionLoading, setDualDbActionLoading] = useState(false);
+  const [dualDbMsg, setDualDbMsg] = useState(null);
+  const [showFolderFiles, setShowFolderFiles] = useState(false);
+
   const stopUpdateProgressPoll = () => {
     if (updatePollRef.current) {
       clearInterval(updatePollRef.current);
@@ -87,9 +94,88 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   useEffect(() => {
     loadSettings();
     loadBackups();
+    loadDualDbStatus();
     loadUpdateStatus();
     return () => stopUpdateProgressPoll();
   }, []);
+
+  const loadDualDbStatus = async () => {
+    try {
+      setDualDbLoading(true);
+      const res = await api.getDualDbStatus();
+      if (res && res.success) {
+        setDualDbStatus(res);
+      }
+    } catch (e) {
+      console.error('loadDualDbStatus error:', e);
+    } finally {
+      setDualDbLoading(false);
+    }
+  };
+
+  const handleDualDbSync = async (direction) => {
+    if (user?.role !== 'admin') {
+      setDualDbMsg({ type: 'warning', message: 'การสั่งซิงก์ฐานข้อมูลคู่ต้องใช้บัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
+      return;
+    }
+    try {
+      setDualDbActionLoading(true);
+      setDualDbMsg(null);
+      const res = await api.triggerDualDbSync(direction, false);
+      if (res?.status) setDualDbStatus(res.status);
+      if (res && res.success) {
+        if (res.mysql && res.mysql.available === false && direction !== 'sqlite') {
+          setDualDbMsg({ type: 'warning', message: res.error || 'ไม่สามารถเชื่อมต่อ MySQL drugstore_data ได้ (ระบบทำงานบน SQLite ต่อได้ปกติ)' });
+        } else if (direction === 'to_mysql') {
+          setDualDbMsg({ type: 'success', message: `ซิงก์ขึ้น MySQL \`drugstore_data\` สำเร็จ (${res.synced ?? 0} แถว)` });
+        } else if (direction === 'from_mysql') {
+          setDualDbMsg({ type: 'success', message: `ดึงข้อมูลจาก MySQL \`drugstore_data\` สำเร็จ (เพิ่มใหม่ ${res.inserted ?? 0} / อัปเดต ${res.updated ?? 0})` });
+        } else if (direction === 'sqlite') {
+          setDualDbMsg({ type: 'success', message: `อัปเดตฐานข้อมูล SQLite สำเร็จ (${res.synced ?? 0} แถว)` });
+        } else {
+          setDualDbMsg({
+            type: res.error ? 'warning' : 'success',
+            message: res.error
+              ? `ซิงก์บางส่วนไม่สำเร็จ: ${res.error}`
+              : `ซิงก์ 2 ทิศทางเรียบร้อย (ดึงเข้า ${(res.pulled?.inserted || 0) + (res.pulled?.updated || 0)} / ส่งขึ้น ${res.pushed?.synced || 0} แถว)`
+          });
+        }
+      } else {
+        setDualDbMsg({ type: 'warning', message: res?.message || res?.error || 'ซิงก์ฐานข้อมูลไม่สำเร็จ' });
+      }
+    } catch (err) {
+      setDualDbMsg({ type: 'warning', message: err.message || 'เกิดข้อผิดพลาดระหว่างซิงก์' });
+    } finally {
+      setDualDbActionLoading(false);
+    }
+  };
+
+  const handleRunFolderBackup = async () => {
+    if (user?.role !== 'admin') {
+      setDualDbMsg({ type: 'warning', message: 'การสำรองชุดฐานข้อมูลต้องใช้บัญชีผู้ดูแลระบบ (admin) เท่านั้น' });
+      return;
+    }
+    try {
+      setDualDbActionLoading(true);
+      setDualDbMsg(null);
+      const res = await api.runDualDbFolderBackup();
+      if (res?.status) setDualDbStatus(res.status);
+      if (res && res.success) {
+        setShowFolderFiles(true);
+        const names = (res.files || []).map(f => f.name).join(', ');
+        setDualDbMsg({
+          type: 'success',
+          message: `สำรองชุด (.db + .sql + รายการไฟล์) ลงโฟลเดอร์ Manual/ สำเร็จ (${names})`
+        });
+      } else {
+        setDualDbMsg({ type: 'warning', message: res?.message || 'สำรองชุดฐานข้อมูลไม่สำเร็จ' });
+      }
+    } catch (err) {
+      setDualDbMsg({ type: 'warning', message: err.message || 'เกิดข้อผิดพลาดระหว่างสำรองไฟล์' });
+    } finally {
+      setDualDbActionLoading(false);
+    }
+  };
 
   const loadUpdateStatus = async () => {
     try {
@@ -170,10 +256,12 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
     setTimeout(poll, 1800);
   };
 
-  const handleApplyUpdate = async () => {
-    const targetVer = updateState?.latestVersion || 'ใหม่';
+  const handleApplyUpdate = async (force = false) => {
+    const targetVer = updateState?.latestVersion || updateState?.currentVersion || 'ใหม่';
     const ok = window.confirm(
-      `ยืนยันอัปเดตระบบเป็นเวอร์ชัน v${targetVer} ใช่หรือไม่?\n\n` +
+      (force
+        ? `ยืนยันดาวน์โหลดและติดตั้งทับเวอร์ชันล่าสุด (v${targetVer}) ใช่หรือไม่?\n\n`
+        : `ยืนยันอัปเดตระบบเป็นเวอร์ชัน v${targetVer} ใช่หรือไม่?\n\n`) +
       `• ระบบจะสำรองข้อมูล (Full Snapshot) ลงโฟลเดอร์ backup/ อัตโนมัติก่อนอัปเดต\n` +
       `• ไฟล์ config.json, mappings.json, ยอดยกมา, ใบรับยา และประวัติเบิกของหน่วยบริการจะไม่ถูกเขียนทับ\n` +
       `• หลังอัปเดตเสร็จ เซิร์ฟเวอร์จะรีสตาร์ทตัวเองอัตโนมัติ (ใช้เวลา ~3-5 วินาที)`
@@ -204,7 +292,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
         } catch (e) {}
       }, 350);
 
-      const res = await api.applySystemUpdate();
+      const res = await api.applySystemUpdate(force);
       if (res && res.success && res.restarting) {
         stopUpdateProgressPoll();
         setUpdateProgress({
@@ -1078,7 +1166,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                 {(user?.role === 'admin' || updateState?.isAdmin) ? (
                   <button
                     type="button"
-                    onClick={handleApplyUpdate}
+                    onClick={() => handleApplyUpdate(false)}
                     disabled={applyingUpdate || restartingOverlay}
                     className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white rounded-lg text-xs font-bold flex items-center space-x-1.5 shadow-xs transition-colors"
                   >
@@ -1108,9 +1196,22 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
                       : `ระบบเป็นเวอร์ชันล่าสุดแล้ว (v${updateState?.currentVersion || '1.1.0'}${updateState?.currentBuildNumber ? ` · Build #${updateState.currentBuildNumber}` : ''})`}
                 </span>
               </div>
-              {updateState?.lastCheckedAt && (
-                <span className="text-slate-400">ตรวจล่าสุด: {formatDateTime(updateState.lastCheckedAt)}</span>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {updateState?.lastCheckedAt && (
+                  <span className="text-slate-400">ตรวจล่าสุด: {formatDateTime(updateState.lastCheckedAt)}</span>
+                )}
+                {(user?.role === 'admin' || updateState?.isAdmin) && !updateState?.noReleaseYet && !updateState?.offline && (
+                  <button
+                    type="button"
+                    onClick={() => handleApplyUpdate(true)}
+                    disabled={applyingUpdate || restartingOverlay}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-sky-200 bg-sky-50 hover:bg-sky-100 disabled:opacity-60 text-sky-700 font-bold text-[11px] transition-colors"
+                  >
+                    <Download className="w-3 h-3" />
+                    <span>อัพเดทซ้ำ / ติดตั้งทับเวอร์ชันล่าสุด</span>
+                  </button>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -1134,6 +1235,248 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
           </div>
         </div>
       )}
+
+      {/* ------------------------------------------------------------- */}
+      {/* ฐานข้อมูลคู่ (SQLite + MySQL drugstore_data) & ซิงก์หลายเครื่อง */}
+      {/* ------------------------------------------------------------- */}
+      <div className="bg-white rounded-2xl shadow-xs border border-slate-200 overflow-hidden">
+        <div className="p-5 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 bg-gradient-to-r from-sky-50/70 via-cyan-50/30 to-white">
+          <div className="flex items-center space-x-3">
+            <div className="p-2.5 bg-sky-600 text-white rounded-xl shadow-xs">
+              <Database className="w-5 h-5" />
+            </div>
+            <div>
+              <h2 className="text-base font-bold text-slate-800 flex flex-wrap items-center gap-2">
+                <span>ฐานข้อมูลคู่ (SQLite + MySQL <code className="font-mono text-sky-700">drugstore_data</code>)</span>
+                <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                  dualDbStatus?.mysql?.available
+                    ? 'bg-emerald-100 text-emerald-800'
+                    : 'bg-amber-100 text-amber-800'
+                }`}>
+                  {dualDbStatus?.mysql?.available
+                    ? `MySQL ออนไลน์ · ซิงก์ทุก ${dualDbStatus?.mysql?.autoSyncIntervalSec || 60} วิ`
+                    : 'โหมด SQLite (MySQL ออฟไลน์/Demo)'}
+                </span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                เก็บคู่ขนานทั้งไฟล์ SQLite <code className="bg-slate-100 px-1.5 py-0.5 rounded font-mono text-slate-700">backup/drugstore.db</code> และฐาน MySQL กลางแยกจาก <code className="font-mono text-emerald-700">jhcisdb</code> (ไม่แก้ไข <code className="font-mono">jhcisdb</code> 100%)
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={loadDualDbStatus}
+            disabled={dualDbLoading || dualDbActionLoading}
+            className="px-3 py-1.5 text-slate-600 hover:text-slate-900 bg-white hover:bg-slate-50 border border-slate-200 rounded-lg text-xs flex items-center space-x-1.5 shadow-xs transition-colors"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 ${dualDbLoading ? 'animate-spin text-sky-600' : ''}`} />
+            <span>รีเฟรชสถานะ</span>
+          </button>
+        </div>
+
+        <div className="p-5 space-y-4 text-xs">
+          {/* Summary strip */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold text-slate-800 flex items-center gap-1.5">
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                  <span>SQLite ในโฟลเดอร์ Backup</span>
+                </div>
+                <div className="text-[11px] font-mono text-slate-500 truncate mt-0.5">
+                  {dualDbStatus?.sqlite?.dbPath || 'backup/drugstore.db'}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="font-extrabold text-emerald-700 tabular-nums">{(dualDbStatus?.sqlite?.totalRows ?? 0).toLocaleString()} แถว</div>
+                <div className="text-[10px] text-slate-400 tabular-nums">
+                  {dualDbStatus?.sqlite?.exists ? formatBytes(dualDbStatus.sqlite.sizeBytes) : 'ยังไม่สร้าง'}
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-sky-200 bg-sky-50/50 p-3 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="font-bold text-sky-900 flex items-center gap-1.5">
+                  <Server className="w-3.5 h-3.5 text-sky-600 shrink-0" />
+                  <span>MySQL กลาง: {dualDbStatus?.mysql?.database || 'drugstore_data'}</span>
+                </div>
+                <div className="text-[11px] font-mono text-slate-600 truncate mt-0.5">
+                  {dualDbStatus?.mysql?.host || '-'}:{dualDbStatus?.mysql?.port || 3333}
+                  {dualDbStatus?.mysql?.lastSyncAt ? ` · ซิงก์ล่าสุด ${formatDateTime(dualDbStatus.mysql.lastSyncAt)}` : ''}
+                </div>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="font-extrabold text-sky-700 tabular-nums">
+                  {dualDbStatus?.mysql?.available ? `${(dualDbStatus.mysql.totalRows ?? 0).toLocaleString()} แถว` : '-'}
+                </div>
+                <div className="text-[10px] text-slate-500">
+                  {dualDbStatus?.mysql?.available ? 'พร้อมใช้งาน' : 'SQLite ทำงานแทน'}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {dualDbMsg && (
+            <div className={`p-3 rounded-xl border flex items-center gap-2 ${
+              dualDbMsg.type === 'success'
+                ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                : 'bg-amber-50 border-amber-200 text-amber-900'
+            }`}>
+              {dualDbMsg.type === 'success' ? (
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              ) : (
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+              )}
+              <span className="font-medium break-all">{dualDbMsg.message}</span>
+            </div>
+          )}
+
+          {/* 11-Table comparison */}
+          <div className="border border-slate-200 rounded-xl overflow-hidden">
+            <div className="max-h-60 overflow-y-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-slate-50 sticky top-0 border-b border-slate-200 text-[11px] text-slate-600">
+                  <tr>
+                    <th className="py-2 px-3 font-bold">ชื่อตาราง</th>
+                    <th className="py-2 px-3 font-bold">ข้อมูลที่จัดเก็บ</th>
+                    <th className="py-2 px-3 font-bold text-right">SQLite</th>
+                    <th className="py-2 px-3 font-bold text-right">MySQL (drugstore_data)</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-[11px]">
+                  {(dualDbStatus?.tables || []).map(t => (
+                    <tr key={t.table} className="hover:bg-slate-50/80">
+                      <td className="py-1.5 px-3 font-mono font-semibold text-slate-700">{t.table}</td>
+                      <td className="py-1.5 px-3 text-slate-600">{t.label}</td>
+                      <td className="py-1.5 px-3 text-right font-bold tabular-nums text-emerald-700">{Number(t.sqliteCount || 0).toLocaleString()}</td>
+                      <td className="py-1.5 px-3 text-right font-bold tabular-nums text-sky-700">
+                        {t.mysqlCount !== null && t.mysqlCount !== undefined ? Number(t.mysqlCount).toLocaleString() : '-'}
+                      </td>
+                    </tr>
+                  ))}
+                  {(!dualDbStatus?.tables || dualDbStatus.tables.length === 0) && (
+                    <tr>
+                      <td colSpan={4} className="py-4 text-center text-slate-400">กำลังโหลดข้อมูลตาราง...</td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => handleDualDbSync('to_mysql')}
+              disabled={dualDbActionLoading || user?.role !== 'admin'}
+              className="px-3.5 py-2 bg-sky-600 hover:bg-sky-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>ซิงก์ขึ้น MySQL ทันที</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDualDbSync('from_mysql')}
+              disabled={dualDbActionLoading || user?.role !== 'admin'}
+              className="px-3.5 py-2 bg-white hover:bg-sky-50 disabled:opacity-50 text-sky-700 border border-sky-300 rounded-lg font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>ดึงจาก MySQL กลับมา</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => handleDualDbSync('both')}
+              disabled={dualDbActionLoading || user?.role !== 'admin'}
+              className="px-3.5 py-2 bg-teal-600 hover:bg-teal-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${dualDbActionLoading ? 'animate-spin' : ''}`} />
+              <span>ซิงก์ 2 ทิศทาง</span>
+            </button>
+            <button
+              type="button"
+              onClick={handleRunFolderBackup}
+              disabled={dualDbActionLoading || user?.role !== 'admin'}
+              className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white rounded-lg font-bold flex items-center gap-1.5 shadow-xs transition-colors"
+            >
+              <Archive className="w-3.5 h-3.5" />
+              <span>สำรองชุด (.db + .sql + รายการไฟล์) ทันที</span>
+            </button>
+            {user?.role === 'admin' && dualDbStatus?.sqlite?.exists && (
+              <a
+                href={api.getSqliteDownloadUrl()}
+                className="px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-lg font-bold flex items-center gap-1.5 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>ดาวน์โหลด SQLite (.db)</span>
+              </a>
+            )}
+          </div>
+
+          {/* Visible Auto_Daily / Manual Folder Files */}
+          <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-bold text-slate-700 flex items-center gap-1.5">
+                <FolderCheck className="w-4 h-4 text-indigo-600" />
+                <span>ไฟล์สำรองใน <code className="font-mono">Auto_Daily/</code> และ <code className="font-mono">Manual/</code> ({dualDbStatus?.backupFolder?.files?.length || 0} ไฟล์)</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowFolderFiles(v => !v)}
+                className="text-indigo-700 hover:text-indigo-900 font-semibold text-[11px] underline"
+              >
+                {showFolderFiles ? 'ซ่อนรายการ' : 'แสดงรายการไฟล์'}
+              </button>
+            </div>
+            {showFolderFiles && (
+              <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg bg-white">
+                <table className="w-full text-left border-collapse text-[11px]">
+                  <thead className="bg-slate-50 border-b border-slate-200 sticky top-0">
+                    <tr>
+                      <th className="py-1.5 px-2.5">โฟลเดอร์</th>
+                      <th className="py-1.5 px-2.5">ชื่อไฟล์</th>
+                      <th className="py-1.5 px-2.5 text-right">ขนาด</th>
+                      <th className="py-1.5 px-2.5">เวลา</th>
+                      <th className="py-1.5 px-2.5 text-center">โหลด</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {(dualDbStatus?.backupFolder?.files || []).map(f => (
+                      <tr key={`${f.folder}/${f.name}`} className="hover:bg-slate-50">
+                        <td className="py-1.5 px-2.5">
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                            f.folder === 'Auto_Daily' ? 'bg-emerald-100 text-emerald-800' : 'bg-indigo-100 text-indigo-800'
+                          }`}>{f.folder}</span>
+                        </td>
+                        <td className="py-1.5 px-2.5 font-mono text-slate-700">{f.name}</td>
+                        <td className="py-1.5 px-2.5 text-right tabular-nums text-slate-600">{formatBytes(f.sizeBytes)}</td>
+                        <td className="py-1.5 px-2.5 text-slate-500">{formatDateTime(f.modifiedAt)}</td>
+                        <td className="py-1.5 px-2.5 text-center">
+                          {user?.role === 'admin' ? (
+                            <a
+                              href={api.getDualDbFolderFileUrl(f.folder, f.name)}
+                              className="inline-flex items-center px-2 py-0.5 rounded bg-sky-50 hover:bg-sky-100 text-sky-700 font-bold"
+                            >
+                              โหลด
+                            </a>
+                          ) : '-'}
+                        </td>
+                      </tr>
+                    ))}
+                    {(!dualDbStatus?.backupFolder?.files || dualDbStatus.backupFolder.files.length === 0) && (
+                      <tr>
+                        <td colSpan={5} className="py-4 text-center text-slate-400">ยังไม่มีไฟล์สำรอง — กดปุ่ม &quot;สำรองชุด (.db + .sql + รายการไฟล์) ทันที&quot; เพื่อสร้างรอบแรก</td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
 
       {/* ------------------------------------------------------------- */}
       {/* ระบบสำรองข้อมูลอัตโนมัติ (Auto-Backup & Multi-Unit Migration) */}

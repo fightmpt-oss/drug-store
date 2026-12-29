@@ -14,7 +14,7 @@ const mfaStore = new JsonStore('mfa_users', {});
 const pendingTickets = new Map();
 
 // ล้าง ticket ที่หมดอายุทุก 2 นาที
-setInterval(() => {
+const ticketCleanupTimer = setInterval(() => {
   const now = Date.now();
   for (const [token, data] of pendingTickets.entries()) {
     if (data.expiresAt < now) {
@@ -22,6 +22,7 @@ setInterval(() => {
     }
   }
 }, 120000);
+if (typeof ticketCleanupTimer.unref === 'function') ticketCleanupTimer.unref();
 
 function sha256(str) {
   return crypto.createHash('sha256').update(String(str).trim()).digest('hex');
@@ -192,6 +193,7 @@ async function verifyOtpTicket(tempToken, rawOtp) {
       };
       return data;
     });
+    notifyMfaDualDb();
   }
 
   // ใช้สำเร็จ → ลบตั๋วทิ้ง
@@ -247,6 +249,7 @@ async function verifyRecoveryCodeTicket(tempToken, rawRecoveryCode) {
     }
     return storeData;
   });
+  notifyMfaDualDb();
 
   pendingTickets.delete(tempToken);
 
@@ -260,12 +263,31 @@ async function verifyRecoveryCodeTicket(tempToken, rawRecoveryCode) {
 /**
  * รีเซ็ต 2FA ของผู้ใช้ (เช่น สั่งโดย Admin หรือเมื่อผู้ใช้ขอลงทะเบียนใหม่)
  */
+function notifyMfaDualDb() {
+  try {
+    require('./dualDbSyncService').triggerDualDbSync('mfa_users', { propagateDeletes: true });
+  } catch (e) {}
+}
+
+function getAllMfaUsers() {
+  return mfaStore.get() || {};
+}
+
+function replaceAllMfaUsers(nextMap) {
+  return mfaStore.set(nextMap && typeof nextMap === 'object' ? nextMap : {});
+}
+
+function reloadMfaStore() {
+  return mfaStore.reload();
+}
+
 async function resetUserMfa(username) {
   const trimmed = String(username).trim();
   await mfaStore.update(data => {
     delete data[trimmed];
     return data;
   });
+  notifyMfaDualDb();
   return true;
 }
 
@@ -274,5 +296,8 @@ module.exports = {
   createPendingMfaTicket,
   verifyOtpTicket,
   verifyRecoveryCodeTicket,
-  resetUserMfa
+  resetUserMfa,
+  getAllMfaUsers,
+  replaceAllMfaUsers,
+  reloadMfaStore
 };

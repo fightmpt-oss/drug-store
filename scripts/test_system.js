@@ -1332,9 +1332,29 @@ async function run() {
   log('setup: demo mode = ต้องตั้งค่าได้ (setupNeeded)', setupStatus.data.setupNeeded === true, `mode=${setupStatus.data.mode}`);
 
   const publicUpdateStatus = await api('GET', '/api/setup/update-status');
-  log('setup/update-status (public) ตอบได้พร้อมเวอร์ชันปัจจุบัน',
-    publicUpdateStatus.status === 200 && publicUpdateStatus.data?.success === true && Boolean(publicUpdateStatus.data?.currentVersion),
-    `ver=${publicUpdateStatus.data?.currentVersion}, hasUpdate=${publicUpdateStatus.data?.hasUpdate}`
+  log('setup/update-status (public) ตอบได้พร้อมเวอร์ชันปัจจุบัน/installPath/isLocal',
+    publicUpdateStatus.status === 200 &&
+    publicUpdateStatus.data?.success === true &&
+    Boolean(publicUpdateStatus.data?.currentVersion) &&
+    Boolean(publicUpdateStatus.data?.installPath) &&
+    publicUpdateStatus.data?.isLocal === true &&
+    Boolean(publicUpdateStatus.data?.repo),
+    `ver=${publicUpdateStatus.data?.currentVersion}, hasUpdate=${publicUpdateStatus.data?.hasUpdate}, local=${publicUpdateStatus.data?.isLocal}`
+  );
+
+  const pubProgRes = await api('GET', '/api/setup/update-progress');
+  log('setup/update-progress (public) ตอบได้พร้อม percent (0-100)',
+    pubProgRes.status === 200 &&
+    pubProgRes.data?.success === true &&
+    typeof pubProgRes.data?.percent === 'number',
+    `state=${pubProgRes.data?.state}, percent=${pubProgRes.data?.percent}`
+  );
+
+  const badRepoRes = await api('POST', '/api/setup/update-config', { updateRepo: 'not a valid repo!!' });
+  const goodCfgRes = await api('POST', '/api/setup/update-config', { autoUpdateOnLaunch: true });
+  log('setup/update-config กัน repo ผิดรูปแบบ (400) และบันทึก autoUpdateOnLaunch ได้ (200)',
+    badRepoRes.status === 400 && goodCfgRes.status === 200 && goodCfgRes.data?.autoUpdateOnLaunch === true,
+    `bad=${badRepoRes.status}, good=${goodCfgRes.status}`
   );
 
   const updateProgressRes = await api('GET', '/api/settings/update/progress', null, TOKEN);
@@ -1346,6 +1366,62 @@ async function run() {
     updateProgressRes.data.percent >= 0 &&
     updateProgressRes.data.percent <= 100,
     `state=${updateProgressRes.data?.state}, percent=${updateProgressRes.data?.percent}`
+  );
+
+  // ---------- 15. DUAL-DATABASE MIRROR (SQLite backup/drugstore.db + MySQL drugstore_data SQL Dump) ----------
+  const dualStatusRes = await api('GET', '/api/settings/dual-db/status', null, TOKEN);
+  const dualTables = dualStatusRes.data?.tables || [];
+  const tblReceipts = dualTables.find(t => t.table === 'ds_receipts');
+  const tblCounts = dualTables.find(t => t.table === 'ds_stock_counts');
+  const tblAdj = dualTables.find(t => t.table === 'ds_adjustments');
+  log('DUAL-DB SQLITE MIRROR: สร้าง drugstore.db ครบ 11 ตารางพร้อมข้อมูลจริง',
+    dualStatusRes.status === 200 &&
+    dualStatusRes.data?.sqlite?.available === true &&
+    dualStatusRes.data?.sqlite?.exists === true &&
+    dualTables.length === 11 &&
+    (tblReceipts?.sqliteCount || 0) >= 1 &&
+    (tblCounts?.sqliteCount || 0) >= 1 &&
+    (tblAdj?.sqliteCount || 0) >= 1,
+    `tables=${dualTables.length}, rec=${tblReceipts?.sqliteCount}, cnt=${tblCounts?.sqliteCount}, adj=${tblAdj?.sqliteCount}`
+  );
+
+  const bundleRes = await api('POST', '/api/settings/dual-db/folder-backup', {}, TOKEN);
+  const bundleFiles = bundleRes.data?.files || [];
+  const sqlFileObj = bundleFiles.find(f => f.kind === 'sql');
+  const dbFileObj = bundleFiles.find(f => f.kind === 'db');
+  const txtFileObj = bundleFiles.find(f => f.kind === 'manifest');
+  let sqlContent = '';
+  let sqlDownloadStatus = 0;
+  if (sqlFileObj) {
+    const sqlDl = await fetch(`${BASE}/api/settings/dual-db/folder-file?folder=Manual&name=${encodeURIComponent(sqlFileObj.name)}`, {
+      headers: { Authorization: `Bearer ${TOKEN}` }
+    });
+    sqlDownloadStatus = sqlDl.status;
+    sqlContent = await sqlDl.text();
+  }
+  const travRes = await fetch(`${BASE}/api/settings/dual-db/folder-file?folder=Manual&name=${encodeURIComponent('../config.json')}`, {
+    headers: { Authorization: `Bearer ${TOKEN}` }
+  });
+  log('DUAL-DB FOLDER BACKUP & SQL DUMP: สร้าง .db + .sql + FILE_LIST และกัน path traversal',
+    bundleRes.status === 200 &&
+    Boolean(dbFileObj) && Boolean(sqlFileObj) && Boolean(txtFileObj) &&
+    sqlDownloadStatus === 200 &&
+    sqlContent.includes('CREATE DATABASE IF NOT EXISTS `drugstore_data`') &&
+    sqlContent.includes('INSERT INTO `ds_receipts`') &&
+    travRes.status === 404,
+    `files=${bundleFiles.length}, sqlStatus=${sqlDownloadStatus}, trav=${travRes.status}`
+  );
+
+  // Unit test lossless SQLite -> JSON hydration / SQL dump on isolated test dir only
+  process.env.JHCIS_DATA_DIR = DATA_DIR;
+  process.env.JHCIS_CONFIG_FILE = CONFIG_TEST;
+  const dualDbSvc = require('../backend/src/services/dualDbSyncService');
+  const origDbPath = dualStatusRes.data?.sqlite?.dbPath;
+  const tmpSqlPath = path.join(DATA_DIR, 'test_dump.sql');
+  const dumpRes = await dualDbSvc.exportDrugstoreSqlDump(tmpSqlPath, { dbPath: origDbPath });
+  log('DUAL-DB SQL DUMP EXPORT: สร้างไฟล์ .sql จาก SQLite โดยตรงได้จริง',
+    dumpRes.success === true && dumpRes.totalRows >= 3 && fs.existsSync(tmpSqlPath),
+    `source=${dumpRes.source}, rows=${dumpRes.totalRows}, bytes=${dumpRes.sizeBytes}`
   );
 
   // complete ด้วย host ที่เชื่อมไม่ได้ (config แยกของเทส) → 502 บันทึกแต่เชื่อมไม่ได้

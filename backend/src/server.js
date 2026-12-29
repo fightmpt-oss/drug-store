@@ -5,6 +5,7 @@ const { securityHeaders, rateLimit, corsRestrict } = require('./middleware/secur
 const { getLanAddresses } = require('./services/mobileTunnelService');
 const { initAllFolders, BACKUP_DIR, CATALOGUE_DIR } = require('./services/backupService');
 const { getCurrentVersion, checkForUpdates } = require('./services/updaterService');
+const dualDbSyncService = require('./services/dualDbSyncService');
 
 const authRouter = require('./routes/auth');
 const stockRouter = require('./routes/stock');
@@ -150,6 +151,19 @@ async function start() {
   const folderPaths = initAllFolders();
 
   await initPool();
+  if (process.env.NODE_ENV === 'test') {
+    try {
+      dualDbSyncService.ensureVisibleBackupStructure();
+      dualDbSyncService.syncLocalJsonToSqlite(null, { propagateDeletes: false });
+    } catch (e) {}
+  } else {
+    try {
+      await dualDbSyncService.startupSyncAndHydrate();
+    } catch (e) {
+      console.warn('[DualDB] startup sync skipped:', e.message);
+    }
+  }
+
   const server = app.listen(PORT, () => {
     if (SHOULD_OPEN_BROWSER) openBrowser(`http://localhost:${PORT}/dashboard`);
     const cfg = getConfig();
@@ -163,12 +177,25 @@ async function start() {
       });
     }
     console.log(` 🔒 ทุก API ต้องเข้าสู่ระบบ (session) — jhcisdb อ่านอย่างเดียว`);
-    console.log(` 🗄️  ฐานข้อมูลของระบบ: backend/src/data/localdb/ (ใบรับยา/นับสต็อก/ปรับปรุงยอด)`);
+    console.log(` 🗄️  ฐานข้อมูลคู่: SQLite (${dualDbSyncService.getSqliteDbPath()}) + MySQL \`${dualDbSyncService.MYSQL_DB_NAME}\``);
     console.log(` 💾 โฟลเดอร์สำรองข้อมูล (Backup): ${folderPaths.backupDir}`);
     console.log(` 📁 โฟลเดอร์ Drug Catalogue: ${folderPaths.catalogueDir}`);
     console.log(` 📡 โหมด: ${getMode()} | หน่วยบริการ: ${cfg.pcucode || 'ยังไม่ระบุ'} ${cfg.pcuname || ''}`);
     console.log(` 📦 เวอร์ชัน: v${getCurrentVersion()} | GitHub Repo: ${cfg.updateRepo || 'fightmpt-oss/drug-store'}`);
     console.log(`=======================================================`);
+
+    // ซิงก์ฐานข้อมูลคู่ 2 ทิศทางทุก 60 วินาที (รองรับหลายเครื่อง Client) + สำรอง Auto_Daily วันละครั้ง
+    if (process.env.NODE_ENV !== 'test') {
+      setTimeout(() => {
+        dualDbSyncService.runDailyBackupIfNeeded().catch(() => {});
+      }, 10000).unref();
+      setInterval(() => {
+        dualDbSyncService.syncBidirectionalFromMysql().catch(() => {});
+      }, dualDbSyncService.AUTO_SYNC_INTERVAL_SEC * 1000).unref();
+      setInterval(() => {
+        dualDbSyncService.runDailyBackupIfNeeded().catch(() => {});
+      }, 600000).unref();
+    }
 
     // ตรวจสอบอัปเดตเวอร์ชันใหม่บน GitHub แบบเบื้องหลัง (เหมาะสำหรับเครื่อง Server ที่เปิดทิ้งไว้ 24 ชม.)
     if (cfg.autoCheckUpdates !== false && process.env.NODE_ENV !== 'test') {

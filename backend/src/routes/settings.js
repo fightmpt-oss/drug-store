@@ -286,6 +286,84 @@ router.post('/backups/import-snapshot', requireAdmin, (req, res) => {
 });
 
 // -------------------------------------------------------------------------
+// ฐานข้อมูลคู่ (SQLite + MySQL `drugstore_data`) & โฟลเดอร์ Auto_Daily / Manual
+// -------------------------------------------------------------------------
+const dualDbSyncService = require('../services/dualDbSyncService');
+
+// GET /api/settings/dual-db/status — สถานะ SQLite, MySQL drugstore_data และรายการไฟล์สำรอง Auto_Daily/Manual
+router.get('/dual-db/status', async (req, res) => {
+  try {
+    const status = await dualDbSyncService.getDualDbStatus();
+    res.json({ success: true, ...status });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/settings/dual-db/sync — ซิงก์ SQLite <-> MySQL drugstore_data ทันที (Admin only)
+router.post('/dual-db/sync', requireAdmin, async (req, res) => {
+  try {
+    const direction = String(req.body?.direction || 'both').trim();
+    const overwrite = Boolean(req.body?.overwrite);
+    let result;
+    if (direction === 'sqlite') {
+      result = dualDbSyncService.syncLocalJsonToSqlite(null, { propagateDeletes: false });
+    } else if (direction === 'to_mysql') {
+      result = await dualDbSyncService.syncSqliteToMysql({ propagateDeletes: false });
+    } else if (direction === 'from_mysql') {
+      result = await dualDbSyncService.hydrateFromMysql({ overwriteExisting: overwrite });
+    } else {
+      result = await dualDbSyncService.syncBidirectionalFromMysql();
+    }
+    const status = await dualDbSyncService.getDualDbStatus();
+    res.json({ success: true, direction, ...result, status });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// POST /api/settings/dual-db/folder-backup — สำรองชุด .db + .sql + FILE_LIST_*.txt ลงโฟลเดอร์ Manual/ (Admin only)
+router.post('/dual-db/folder-backup', requireAdmin, async (req, res) => {
+  try {
+    const actor = req.user?.username || 'admin';
+    const result = await dualDbSyncService.createVisibleBackupBundle({ mode: 'manual', actor });
+    const status = await dualDbSyncService.getDualDbStatus();
+    res.json({ success: true, ...result, status });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// GET /api/settings/dual-db/folder-file — ดาวน์โหลดไฟล์จากโฟลเดอร์ Auto_Daily หรือ Manual (Admin only)
+router.get('/dual-db/folder-file', requireAdmin, (req, res) => {
+  try {
+    const folder = String(req.query.folder || '').trim();
+    const name = String(req.query.name || '').trim();
+    const filePath = dualDbSyncService.resolveVisibleBackupFile(folder, name);
+    if (!filePath) {
+      return res.status(404).json({ success: false, message: 'ไม่พบไฟล์สำรองที่ระบุ' });
+    }
+    res.download(filePath, path.basename(filePath));
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// GET /api/settings/dual-db/sqlite-download — ดาวน์โหลดไฟล์ฐานข้อมูล SQLite หลัก (drugstore.db) (Admin only)
+router.get('/dual-db/sqlite-download', requireAdmin, (req, res) => {
+  try {
+    dualDbSyncService.syncLocalJsonToSqlite(null, { propagateDeletes: false });
+    const dbPath = dualDbSyncService.getSqliteDbPath();
+    if (!fs.existsSync(dbPath)) {
+      return res.status(404).json({ success: false, message: 'ไม่พบไฟล์ฐานข้อมูล SQLite (drugstore.db)' });
+    }
+    res.download(dbPath, 'drugstore.db');
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// -------------------------------------------------------------------------
 // ระบบตรวจสอบและอัปเดตเวอร์ชันผ่าน GitHub Releases (Auto-Update)
 // -------------------------------------------------------------------------
 const updaterService = require('../services/updaterService');
@@ -334,7 +412,8 @@ router.get('/update/progress', (req, res) => {
 router.post('/update/apply', requireAdmin, async (req, res) => {
   try {
     const actor = req.user?.username || 'admin';
-    const result = await updaterService.downloadAndApplyLatest({ actor, mode: 'web' });
+    const force = Boolean(req.body?.force);
+    const result = await updaterService.downloadAndApplyLatest({ actor, mode: 'web', force });
 
     if (result.requiresFullInstaller) {
       return res.json({

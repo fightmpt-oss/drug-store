@@ -136,6 +136,24 @@ export const api = {
     return request(`/setup/update-check`, { method: 'POST' });
   },
 
+  async getPublicUpdateProgress() {
+    return request(`/setup/update-progress`);
+  },
+
+  async applyPublicUpdate(force = false) {
+    return request(`/setup/update-apply`, {
+      method: 'POST',
+      body: JSON.stringify({ force: Boolean(force) })
+    });
+  },
+
+  async savePublicUpdateConfig(payload) {
+    return request(`/setup/update-config`, {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
   // Drug Stock Overview & List
   async getStockOverview(params = {}) {
     const query = new URLSearchParams(params).toString();
@@ -704,6 +722,36 @@ export const api = {
     });
   },
 
+  // Dual-Database Mirror (SQLite backup/drugstore.db + MySQL drugstore_data)
+  async getDualDbStatus() {
+    return request('/settings/dual-db/status');
+  },
+
+  async triggerDualDbSync(direction = 'both', overwrite = false) {
+    return request('/settings/dual-db/sync', {
+      method: 'POST',
+      body: JSON.stringify({ direction, overwrite })
+    });
+  },
+
+  async runDualDbFolderBackup() {
+    return request('/settings/dual-db/folder-backup', {
+      method: 'POST'
+    });
+  },
+
+  getDualDbFolderFileUrl(folder, name) {
+    const token = getToken();
+    const qs = new URLSearchParams({ folder, name });
+    if (token) qs.set('token', token);
+    return `${BASE_URL}/settings/dual-db/folder-file?${qs.toString()}`;
+  },
+
+  getSqliteDownloadUrl() {
+    const token = getToken();
+    return `${BASE_URL}/settings/dual-db/sqlite-download${token ? `?token=${encodeURIComponent(token)}` : ''}`;
+  },
+
   // GitHub Auto-Update (ตรวจสอบและอัปเดตเวอร์ชันอัตโนมัติ)
   async getUpdateStatus() {
     return request('/settings/update/status');
@@ -719,9 +767,10 @@ export const api = {
     return request('/settings/update/progress');
   },
 
-  async applySystemUpdate() {
+  async applySystemUpdate(force = false) {
     return request('/settings/update/apply', {
-      method: 'POST'
+      method: 'POST',
+      body: JSON.stringify({ force: Boolean(force) })
     });
   }
 };

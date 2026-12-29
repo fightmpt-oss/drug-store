@@ -277,6 +277,9 @@ function saveMappings(reason = 'บันทึกการจับคู่ย
     const backupService = require('../services/backupService');
     backupService.backupMappings(reason, actor);
   } catch (e) {}
+  try {
+    require('../services/dualDbSyncService').triggerDualDbSync('mappings', { propagateDeletes: true });
+  } catch (e) {}
 }
 
 function reloadMappings() {

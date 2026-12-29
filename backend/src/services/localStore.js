@@ -5,6 +5,12 @@
 const { JsonStore, appendAudit } = require('./storage');
 const crypto = require('crypto');
 
+function notifyDualDb(scope, propagateDeletes = false) {
+  try {
+    require('./dualDbSyncService').triggerDualDbSync(scope, { propagateDeletes });
+  } catch (e) {}
+}
+
 // ---------- Stores ----------
 const receiptsStore = new JsonStore('receipts', []);        // ใบรับยาจาก รพ.แม่ข่าย (Excel)
 const adjustmentsStore = new JsonStore('adjustments', []);  // ปรับปรุง/ตัดจำหน่าย/โอนย้าย/คืนยา
@@ -131,6 +137,7 @@ async function saveReceipt({ receiveno, receivedate, supplier, receiver, items, 
     const backupService = require('./backupService');
     backupService.backupReceipts(`นำเข้าใบรับยา: ${receipt.receiveno}`, receipt.receiver || 'system');
   } catch (e) {}
+  notifyDualDb('receipts', false);
 
   return savedReceipt;
 }
@@ -237,6 +244,7 @@ async function updateReceiptItem(receiveno, itemIndex, patch = {}, actor = 'syst
     const backupService = require('./backupService');
     backupService.backupReceipts(`แก้ไขรายการใบรับยา: ${cleanNo} (${updated.item.drugcode})`, actor || 'system');
   } catch (e) {}
+  notifyDualDb('receipts', false);
 
   return updated;
 }
@@ -305,6 +313,7 @@ async function deleteReceiptItem(receiveno, itemIndex, actor = 'system') {
       actor || 'system'
     );
   } catch (e) {}
+  notifyDualDb('receipts', true);
 
   return result;
 }
@@ -334,6 +343,7 @@ async function deleteReceipt(receiveno, actor = 'system') {
     const backupService = require('./backupService');
     backupService.backupReceipts(`ลบใบรับยา: ${cleanNo}`, actor || 'system');
   } catch (e) {}
+  notifyDualDb('receipts', true);
 
   return removed;
 }
@@ -377,11 +387,13 @@ function saveAdjustment({ drugcode, drugname, category, quantity, lotno, dateexp
     createdBy: '',
     createdAt: new Date().toISOString()
   };
-  return adjustmentsStore.update(all => {
+  const savedAdj = adjustmentsStore.update(all => {
     all.unshift(entry);
     appendAudit('adjustments_audit', { ts: entry.createdAt, action: 'ADJUSTMENT', drugcode: entry.drugcode, category, qty, by: entry.createdBy, reason: entry.reason });
     return entry;
   });
+  notifyDualDb('adjustments', false);
+  return savedAdj;
 }
 
 function listAdjustments({ drugcode, startDate, endDate } = {}) {
@@ -458,6 +470,8 @@ async function saveStockCount({ drugcode, drugname, amount, lotno, dateexpire, c
     const backupService = require('./backupService');
     backupService.backupStockCounts(`บันทึกผลตรวจนับยา: ${code} (${totalAmount})`, actor || 'system');
   } catch (e) {}
+  notifyDualDb('stock_counts', false);
+  notifyDualDb('stock_counts_audit', false);
 
   return updatedCount;
 }
@@ -515,6 +529,8 @@ async function saveStockCountsBatch(items, actor) {
     const backupService = require('./backupService');
     backupService.backupStockCounts(`บันทึกตรวจนับยอดยกมาแบบกลุ่ม (${saved} รายการ)`, user);
   } catch (e) {}
+  notifyDualDb('stock_counts', false);
+  notifyDualDb('stock_counts_audit', false);
 
   return { savedCount: saved, totalItems: items.length };
 }
@@ -524,17 +540,22 @@ function getStockCount(drugcode) { return countsStore.get()[String(drugcode).tri
 function getCountAudit(limit = 200) { return countsAuditStore.get().slice(-limit).reverse(); }
 
 function deleteStockCount(drugcode, actor) {
-  return countsStore.update(all => {
+  const res = countsStore.update(all => {
     if (!all[drugcode]) return false;
     const old = all[drugcode];
     delete all[drugcode];
     countsAuditStore.update(h => { h.push({ ts: new Date().toISOString(), by: actor || '-', drugcode, action: 'DELETE', oldTotal: old.totalAmount }); return h; });
     return true;
   });
+  if (res) {
+    notifyDualDb('stock_counts', true);
+    notifyDualDb('stock_counts_audit', false);
+  }
+  return res;
 }
 
 function resetStockCounts(actor) {
-  return countsStore.update(all => {
+  const res = countsStore.update(all => {
     const keys = Object.keys(all);
     const affectedItems = keys.length;
     keys.forEach(k => delete all[k]);
@@ -545,6 +566,9 @@ function resetStockCounts(actor) {
     });
     return { affectedItems };
   });
+  notifyDualDb('stock_counts', true);
+  notifyDualDb('stock_counts_audit', false);
+  return res;
 }
 
 // ---------- ค่าตั้งต่อยา (เกณฑ์ต่ำสุด/สูงสุด, conversion) ----------
@@ -568,6 +592,7 @@ async function setDrugSettings(drugcode, patch, actor) {
     const backupService = require('./backupService');
     backupService.backupDrugSettings(`ตั้งค่ายาเฉพาะ: ${code}`, actor || 'system');
   } catch (e) {}
+  notifyDualDb('drug_settings', false);
 
   return updated;
 }
@@ -624,6 +649,7 @@ async function saveSubstockTransfer({ drugcode, drugname, hosdrugcode, hospitalD
     const backupService = require('./backupService');
     backupService.backupSubstockTransfers(`เบิกยาคลังใน: ${entry.drugcode} (${entry.amount})`, entry.dispensedBy);
   } catch (e) {}
+  notifyDualDb('substock_transfers', false);
 
   return savedEntry;
 }
@@ -672,6 +698,7 @@ async function deleteSubstockTransfer(id, actor) {
       const backupService = require('./backupService');
       backupService.backupSubstockTransfers(`ยกเลิกรายการเบิกคลังใน: ${id}`, actor || 'system');
     } catch (e) {}
+    notifyDualDb('substock_transfers', true);
   }
 
   return ok;
@@ -719,6 +746,7 @@ async function closeSubstockBottle(id, { reason, closedDate } = {}, actor) {
       const backupService = require('./backupService');
       backupService.backupSubstockTransfers(`ปิด/ทิ้งขวดยาเปิดใช้: ${updatedEntry.drugcode} (${updatedEntry.transferNo})`, actor || 'system');
     } catch (e) {}
+    notifyDualDb('substock_transfers', false);
   }
 
   return updatedEntry;
@@ -757,6 +785,7 @@ async function saveFiscalYearRecord(fy, record, { setActive = false, actor = 'sy
     const backupService = require('./backupService');
     backupService.backupFiscalYears(`บันทึกปีงบประมาณ ${fy}`, actor);
   } catch (e) {}
+  notifyDualDb('fiscal_years', false);
 
   return saved;
 }
@@ -775,6 +804,7 @@ async function setActiveFiscalYear(fy, actor = 'system') {
     const backupService = require('./backupService');
     backupService.backupFiscalYears(`ตั้งค่าปีงบประมาณใช้งาน: ${numFy}`, actor);
   } catch (e) {}
+  notifyDualDb('fiscal_years', false);
 
   return res;
 }
@@ -812,6 +842,8 @@ async function replaceStockCountsForFiscalYear(newCountsMap, actor = 'system', r
     const backupService = require('./backupService');
     backupService.backupStockCounts(`${reason} (${newCount} รายการ)`, actor);
   } catch (e) {}
+  notifyDualDb('stock_counts', true);
+  notifyDualDb('stock_counts_audit', false);
 
   return { previousCount, newCount };
 }
