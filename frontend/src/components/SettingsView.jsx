@@ -74,11 +74,21 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [restartingOverlay, setRestartingOverlay] = useState(false);
   const [updateMsg, setUpdateMsg] = useState(null);
+  const [updateProgress, setUpdateProgress] = useState(null);
+  const updatePollRef = useRef(null);
+
+  const stopUpdateProgressPoll = () => {
+    if (updatePollRef.current) {
+      clearInterval(updatePollRef.current);
+      updatePollRef.current = null;
+    }
+  };
 
   useEffect(() => {
     loadSettings();
     loadBackups();
     loadUpdateStatus();
+    return () => stopUpdateProgressPoll();
   }, []);
 
   const loadUpdateStatus = async () => {
@@ -96,6 +106,7 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
     try {
       setCheckingUpdate(true);
       setUpdateMsg(null);
+      setUpdateProgress(null);
       const res = await api.checkForUpdates();
       setUpdateState(res);
       if (res?.hasUpdate) {
@@ -172,8 +183,39 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
     try {
       setApplyingUpdate(true);
       setUpdateMsg(null);
+      setUpdateProgress({
+        state: 'checking',
+        step: 1,
+        totalSteps: 7,
+        percent: 5,
+        label: 'กำลังเริ่มตรวจสอบและดาวน์โหลดแพ็กอัปเดต...',
+        detail: `v${targetVer}`,
+        downloadedMb: 0,
+        totalMb: 0,
+        targetVersion: targetVer
+      });
+      stopUpdateProgressPoll();
+      updatePollRef.current = setInterval(async () => {
+        try {
+          const prog = await api.getUpdateProgress();
+          if (prog && prog.success) {
+            setUpdateProgress(prog);
+          }
+        } catch (e) {}
+      }, 350);
+
       const res = await api.applySystemUpdate();
       if (res && res.success && res.restarting) {
+        stopUpdateProgressPoll();
+        setUpdateProgress({
+          state: 'restarting',
+          step: 7,
+          totalSteps: 7,
+          percent: 100,
+          label: 'อัปเดตเสร็จสมบูรณ์ กำลังรีสตาร์ทเซิร์ฟเวอร์...',
+          detail: `v${res.toVersion || targetVer}`,
+          targetVersion: res.toVersion || targetVer
+        });
         waitForServerRestart();
       } else if (res && res.requiresFullInstaller) {
         setUpdateMsg({
@@ -182,14 +224,23 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
           exeUrl: res.exeUrl || updateState?.release?.exeUrl || null
         });
       } else if (res && res.success && res.alreadyLatest) {
+        setUpdateProgress(null);
         setUpdateMsg({ type: 'success', message: res.message });
         await loadUpdateStatus();
       } else {
         setUpdateMsg({ type: 'warning', message: res?.message || 'ไม่สามารถอัปเดตได้' });
       }
     } catch (err) {
+      setUpdateProgress(prev => ({
+        ...(prev || {}),
+        state: 'error',
+        label: 'อัปเดตไม่สำเร็จ',
+        detail: err.message || 'เกิดข้อผิดพลาดระหว่างอัปเดต',
+        error: err.message
+      }));
       setUpdateMsg({ type: 'warning', message: err.message || 'เกิดข้อผิดพลาดระหว่างอัปเดต' });
     } finally {
+      stopUpdateProgressPoll();
       setApplyingUpdate(false);
     }
   };
@@ -897,6 +948,59 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
             </label>
           </div>
 
+          {/* แถบความคืบหน้าการดาวน์โหลดและติดตั้งอัปเดตแบบเรียลไทม์ */}
+          {(applyingUpdate || restartingOverlay || (updateProgress && !['idle', 'done'].includes(updateProgress.state))) && (() => {
+            const pct = Math.max(0, Math.min(100, Number(updateProgress?.percent) || 0));
+            const isErr = updateProgress?.state === 'error';
+            const step = Number(updateProgress?.step) || 0;
+            const totalSteps = Number(updateProgress?.totalSteps) || 7;
+            return (
+              <div className={`p-4 rounded-xl border space-y-2.5 ${
+                isErr ? 'bg-rose-50/80 border-rose-200' : 'bg-emerald-50/60 border-emerald-200'
+              }`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0">
+                    {!isErr && (
+                      <span className="inline-block w-3.5 h-3.5 border-2 border-emerald-600 border-t-transparent rounded-full animate-spin shrink-0" />
+                    )}
+                    {step > 0 && (
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0 ${
+                        isErr ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-800'
+                      }`}>
+                        ขั้นตอน {step}/{totalSteps}
+                      </span>
+                    )}
+                    <span className={`font-bold text-xs truncate ${isErr ? 'text-rose-800' : 'text-emerald-950'}`}>
+                      {updateProgress?.label || 'กำลังดำเนินการอัปเดต...'}
+                    </span>
+                  </div>
+                  <span className={`font-extrabold text-sm tabular-nums ${isErr ? 'text-rose-700' : 'text-emerald-700'}`}>
+                    {pct}%
+                  </span>
+                </div>
+
+                <div className="w-full h-2.5 bg-white/90 rounded-full overflow-hidden border border-slate-200/70">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ease-out ${
+                      isErr ? 'bg-rose-500' : 'bg-gradient-to-r from-emerald-500 to-teal-500'
+                    }`}
+                    style={{ width: `${pct}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-600">
+                  <span className="truncate">{updateProgress?.detail || ''}</span>
+                  {updateProgress?.state === 'downloading' && Number(updateProgress?.downloadedMb) > 0 && (
+                    <span className="font-semibold tabular-nums text-emerald-800 shrink-0">
+                      {Number(updateProgress.downloadedMb).toFixed(2)}
+                      {Number(updateProgress?.totalMb) > 0 ? ` / ${Number(updateProgress.totalMb).toFixed(2)} MB` : ' MB'}
+                    </span>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* ข้อความแจ้งผล */}
           {updateMsg && (
             <div className={`p-3 rounded-xl border flex flex-wrap items-center justify-between gap-2 ${
@@ -1016,8 +1120,14 @@ export default function SettingsView({ onConfigUpdated, onRequireRelogin, user }
       {restartingOverlay && (
         <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white rounded-2xl p-6 max-w-md w-full shadow-xl border border-slate-200 text-center space-y-3">
-            <div className="w-10 h-10 border-4 border-indigo-600 border-t-transparent rounded-full animate-spin mx-auto" />
-            <h3 className="text-base font-bold text-slate-900">กำลังรีสตาร์ทเซิร์ฟเวอร์เป็นเวอร์ชันใหม่...</h3>
+            <div className="w-10 h-10 border-4 border-emerald-600 border-t-transparent rounded-full animate-spin mx-auto" />
+            <h3 className="text-base font-bold text-slate-900">
+              กำลังรีสตาร์ทเซิร์ฟเวอร์เป็นเวอร์ชันใหม่{updateProgress?.targetVersion ? ` (v${updateProgress.targetVersion})` : ''}...
+            </h3>
+            <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden border border-slate-200">
+              <div className="h-full bg-gradient-to-r from-emerald-500 to-teal-500 rounded-full transition-all duration-300" style={{ width: '100%' }} />
+            </div>
+            <div className="text-xs font-bold text-emerald-700 tabular-nums">100% — ติดตั้งเสร็จสมบูรณ์</div>
             <p className="text-xs text-slate-600">
               กรุณารอสักครู่ (ประมาณ 3-5 วินาที) ระบบจะเปิดหน้าจอเวอร์ชันใหม่ให้อัตโนมัติเมื่อเซิร์ฟเวอร์พร้อมใช้งาน
             </p>

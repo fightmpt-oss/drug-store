@@ -187,6 +187,9 @@ async function updateReceiptItem(receiveno, itemIndex, patch = {}, actor = 'syst
       costprice: item.costprice
     };
 
+    if (patch.drugcode !== undefined && String(patch.drugcode).trim() !== '') {
+      item.drugcode = String(patch.drugcode).trim();
+    }
     if (patch.lotno !== undefined) {
       item.lotno = String(patch.lotno || '').trim();
     }
@@ -236,6 +239,74 @@ async function updateReceiptItem(receiveno, itemIndex, patch = {}, actor = 'syst
   } catch (e) {}
 
   return updated;
+}
+
+async function deleteReceiptItem(receiveno, itemIndex, actor = 'system') {
+  const cleanNo = String(receiveno || '').trim();
+  const idx = Number(itemIndex);
+  if (!cleanNo) {
+    const err = new Error('กรุณาระบุเลขที่ใบรับยา');
+    err.status = 400;
+    throw err;
+  }
+  if (!Number.isInteger(idx) || idx < 0) {
+    const err = new Error('ลำดับรายการยาไม่ถูกต้อง');
+    err.status = 400;
+    throw err;
+  }
+
+  const result = await receiptsStore.update(all => {
+    const rIdx = all.findIndex(r => r.receiveno === cleanNo);
+    if (rIdx === -1) {
+      const err = new Error(`ไม่พบใบรับยาเลขที่ "${cleanNo}"`);
+      err.status = 404;
+      throw err;
+    }
+    const receipt = all[rIdx];
+    if (!Array.isArray(receipt.items) || idx >= receipt.items.length) {
+      const err = new Error(`ไม่พบรายการยาที่ลำดับ ${idx + 1} ในใบรับ "${cleanNo}"`);
+      err.status = 404;
+      throw err;
+    }
+
+    const [removedItem] = receipt.items.splice(idx, 1);
+    const ts = new Date().toISOString();
+    receipt.updatedBy = actor || 'system';
+    receipt.updatedAt = ts;
+
+    let receiptDeleted = false;
+    if (receipt.items.length === 0) {
+      all.splice(rIdx, 1);
+      receiptDeleted = true;
+    }
+
+    appendAudit('receipts_audit', {
+      ts,
+      action: 'DELETE_RECEIPT_ITEM',
+      receiveno: cleanNo,
+      itemIndex: idx,
+      removedItem,
+      receiptDeleted,
+      by: actor || 'system'
+    });
+
+    return {
+      receiveno: cleanNo,
+      removedItem,
+      remainingItems: receipt.items.length,
+      receiptDeleted
+    };
+  });
+
+  try {
+    const backupService = require('./backupService');
+    backupService.backupReceipts(
+      `ลบรายการใบรับยา: ${cleanNo} (${result.removedItem?.drugcode || ''})`,
+      actor || 'system'
+    );
+  } catch (e) {}
+
+  return result;
 }
 
 async function deleteReceipt(receiveno, actor = 'system') {
@@ -757,7 +828,7 @@ function reloadAllStores() {
 
 module.exports = {
   receiptsStore, adjustmentsStore, countsStore, drugSettingsStore, substockTransfersStore, fiscalYearsStore,
-  saveReceipt, findReceipts, listReceipts, updateReceiptItem, deleteReceipt, itemDispenseUnits,
+  saveReceipt, findReceipts, listReceipts, updateReceiptItem, deleteReceiptItem, deleteReceipt, itemDispenseUnits,
   saveAdjustment, listAdjustments, ADJUST_CATEGORIES,
   saveStockCount, saveStockCountsBatch, getStockCounts, getStockCount, getCountAudit, deleteStockCount, resetStockCounts,
   getDrugSettings, setDrugSettings,

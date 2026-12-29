@@ -262,6 +262,17 @@ Write-MultiSizeIco $icoAssetPath $sizes $frameBuffers
 Copy-Item $icoAssetPath $icoRootPath -Force
 if (Test-Path (Join-Path $projectRoot "frontend\public")) {
     Copy-Item $icoAssetPath $icoPublicPath -Force
+    $iconsDir = Join-Path $projectRoot "frontend\public\icons"
+    if (-not (Test-Path $iconsDir)) {
+        New-Item -ItemType Directory -Path $iconsDir -Force | Out-Null
+    }
+    foreach ($pwaSize in @(192, 512)) {
+        $pwaBmp = Draw-DrugStoreIcon $pwaSize
+        $pwaPath = Join-Path $iconsDir "icon-$pwaSize.png"
+        $pwaBmp.Save($pwaPath, [System.Drawing.Imaging.ImageFormat]::Png)
+        $pwaBmp.Dispose()
+        Write-Output "Generated PWA PNG icon: $pwaPath"
+    }
 }
 
 Write-Output "Generated DIB+PNG Windows ICO successfully: $icoRootPath"

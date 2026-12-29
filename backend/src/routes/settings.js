@@ -322,6 +322,14 @@ router.post('/update/check', async (req, res) => {
   }
 });
 
+// GET /api/settings/update/progress — ติดตามเปอร์เซ็นต์และขั้นตอนการอัปเดตแบบเรียลไทม์
+router.get('/update/progress', (req, res) => {
+  res.json({
+    success: true,
+    ...updaterService.getUpdateProgress()
+  });
+});
+
 // POST /api/settings/update/apply — ดาวน์โหลดแพ็กอัปเดตและรีสตาร์ทเซิร์ฟเวอร์อัตโนมัติ (Admin only)
 router.post('/update/apply', requireAdmin, async (req, res) => {
   try {

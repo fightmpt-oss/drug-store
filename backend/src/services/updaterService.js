@@ -41,6 +41,35 @@ let cachedAt = 0;
 let cachedRepo = '';
 let updateInProgress = false;
 
+const INITIAL_PROGRESS = {
+  state: 'idle',
+  step: 0,
+  totalSteps: 7,
+  percent: 0,
+  label: 'พร้อมตรวจสอบอัปเดต',
+  detail: '',
+  downloadedMb: 0,
+  totalMb: 0,
+  targetVersion: '',
+  error: null,
+  updatedAt: null
+};
+
+let updateProgress = { ...INITIAL_PROGRESS };
+
+function setUpdateProgress(patch = {}) {
+  const next = { ...updateProgress, ...patch };
+  const rawPct = Number(next.percent);
+  next.percent = Number.isFinite(rawPct) ? Math.max(0, Math.min(100, Math.round(rawPct))) : 0;
+  next.updatedAt = new Date().toISOString();
+  updateProgress = next;
+  return updateProgress;
+}
+
+function getUpdateProgress() {
+  return { ...updateProgress, inProgress: updateInProgress };
+}
+
 function normalizeRelPath(relPath) {
   let norm = String(relPath || '')
     .replace(/\\/g, '/')
@@ -263,7 +292,7 @@ function getTargetRepo(overrideRepo) {
   return DEFAULT_REPO;
 }
 
-function httpRequestWithRedirects(urlStr, { timeoutMs = 4000, maxRedirects = 5, headers = {}, binary = false } = {}) {
+function httpRequestWithRedirects(urlStr, { timeoutMs = 4000, maxRedirects = 5, headers = {}, binary = false, onProgress = null } = {}) {
   return new Promise((resolve, reject) => {
     let parsed;
     try {
@@ -295,13 +324,30 @@ function httpRequestWithRedirects(urlStr, { timeoutMs = 4000, maxRedirects = 5, 
             timeoutMs,
             maxRedirects: maxRedirects - 1,
             headers,
-            binary
+            binary,
+            onProgress
           }).then(resolve, reject);
         }
 
+        const totalBytes = Number(res.headers['content-length']) || 0;
+        let receivedBytes = 0;
+        let lastEmit = 0;
         const chunks = [];
-        res.on('data', chunk => chunks.push(chunk));
+        res.on('data', chunk => {
+          chunks.push(chunk);
+          receivedBytes += chunk.length;
+          if (typeof onProgress === 'function') {
+            const now = Date.now();
+            if (now - lastEmit >= 100 || (totalBytes > 0 && receivedBytes >= totalBytes)) {
+              lastEmit = now;
+              onProgress({ receivedBytes, totalBytes });
+            }
+          }
+        });
         res.on('end', () => {
+          if (typeof onProgress === 'function') {
+            onProgress({ receivedBytes, totalBytes });
+          }
           const buf = Buffer.concat(chunks);
           resolve({ status, headers: res.headers, body: binary ? buf : buf.toString('utf8') });
         });
@@ -329,11 +375,12 @@ async function httpGetJson(url, timeoutMs = 4000) {
   return { status: res.status, headers: res.headers, data, rawBody: res.body };
 }
 
-async function downloadFile(url, destPath, timeoutMs = 30000) {
+async function downloadFile(url, destPath, timeoutMs = 30000, onProgress = null) {
   const res = await httpRequestWithRedirects(url, {
     timeoutMs,
     headers: { Accept: 'application/octet-stream' },
-    binary: true
+    binary: true,
+    onProgress
   });
   if (res.status < 200 || res.status >= 300) {
     throw new Error(`ดาวน์โหลดไม่สำเร็จ (HTTP ${res.status})`);
@@ -565,13 +612,24 @@ async function applyUpdateFromZip({
   actor = 'admin',
   mode = 'web',
   releaseNotes = '',
-  skipBackup = false
+  skipBackup = false,
+  reportProgress = false
 }) {
   if (!zipPath || !fs.existsSync(zipPath)) {
     throw new Error('ไม่พบไฟล์แพ็กอัปเดต (.zip)');
   }
 
   // 1. ตรวจสอบ SHA-256 ก่อนแตกไฟล์เสมอ
+  if (reportProgress) {
+    setUpdateProgress({
+      state: 'verifying',
+      step: 3,
+      totalSteps: 7,
+      percent: 70,
+      label: 'กำลังตรวจสอบความสมบูรณ์ไฟล์ (SHA-256)...',
+      detail: path.basename(zipPath)
+    });
+  }
   if (expectedSha256) {
     const cleanExpected = String(expectedSha256).trim().toLowerCase();
     const actual = (await computeFileSha256(zipPath)).toLowerCase();
@@ -589,6 +647,16 @@ async function applyUpdateFromZip({
 
   try {
     // 2. แตกไฟล์เข้า temp staging
+    if (reportProgress) {
+      setUpdateProgress({
+        state: 'extracting',
+        step: 4,
+        totalSteps: 7,
+        percent: 78,
+        label: 'กำลังแตกไฟล์แพ็กอัปเดต...',
+        detail: path.basename(zipPath)
+      });
+    }
     extractZipWindows(zipPath, stageDir);
     const extractedRoot = findExtractedRoot(stageDir);
 
@@ -627,6 +695,16 @@ async function applyUpdateFromZip({
     }
 
     // 5. สำรองข้อมูลทั้งระบบก่อนเริ่มเขียนไฟล์
+    if (reportProgress) {
+      setUpdateProgress({
+        state: 'backing_up',
+        step: 5,
+        totalSteps: 7,
+        percent: 85,
+        label: 'กำลังสำรองข้อมูลคลังยาอัตโนมัติ (Full Snapshot)...',
+        detail: `ก่อนอัปเดต v${fromVersion} → v${toVersion}`
+      });
+    }
     if (!skipBackup && path.resolve(rootDir) === path.resolve(APP_ROOT)) {
       try {
         const backupService = require('./backupService');
@@ -648,8 +726,19 @@ async function applyUpdateFromZip({
     }
 
     // 7. คัดลอกไฟล์ใหม่พร้อมเก็บไฟล์เดิมลง rollbackDir
+    if (reportProgress) {
+      setUpdateProgress({
+        state: 'installing',
+        step: 6,
+        totalSteps: 7,
+        percent: 88,
+        label: 'กำลังคัดลอกไฟล์โปรแกรมเวอร์ชันใหม่...',
+        detail: `คัดลอกแล้ว 0 / ${safeFiles.length} ไฟล์`
+      });
+    }
     fs.mkdirSync(rollbackDir, { recursive: true });
-    for (const { fullPath, relPath } of safeFiles) {
+    for (let i = 0; i < safeFiles.length; i += 1) {
+      const { fullPath, relPath } = safeFiles[i];
       const targetPath = path.join(rootDir, relPath);
       const rollbackPath = path.join(rollbackDir, relPath);
 
@@ -663,6 +752,19 @@ async function applyUpdateFromZip({
 
       fs.mkdirSync(path.dirname(targetPath), { recursive: true });
       fs.copyFileSync(fullPath, targetPath);
+
+      if (reportProgress && ((i + 1) % 5 === 0 || i === safeFiles.length - 1)) {
+        const done = i + 1;
+        const pct = 88 + (done / safeFiles.length) * 8;
+        setUpdateProgress({
+          state: 'installing',
+          step: 6,
+          totalSteps: 7,
+          percent: pct,
+          label: 'กำลังคัดลอกไฟล์โปรแกรมเวอร์ชันใหม่...',
+          detail: `คัดลอกแล้ว ${done} / ${safeFiles.length} ไฟล์`
+        });
+      }
     }
 
     // 8. เขียน build-info.json เพื่อให้รอบถัดไปรู้จักเลข Build/Commit ล่าสุดที่ติดตั้งแล้ว
@@ -696,6 +798,17 @@ async function applyUpdateFromZip({
       releaseNotes: releaseNotes || '',
       filesUpdated: safeFiles.length
     }, rootDir);
+
+    if (reportProgress) {
+      setUpdateProgress({
+        state: 'restarting',
+        step: 7,
+        totalSteps: 7,
+        percent: 100,
+        label: 'อัปเดตเสร็จสมบูรณ์ กำลังรีสตาร์ทเซิร์ฟเวอร์...',
+        detail: `อัปเดตแล้ว ${safeFiles.length} ไฟล์ (v${fromVersion} → v${toVersion})`
+      });
+    }
 
     appendUpdateLog(`SUCCESS (${mode}): updated v${fromVersion} -> v${toVersion}${targetBuildNumber ? ` (Build #${targetBuildNumber})` : ''} (${safeFiles.length} files) by ${actor}`, rootDir);
     return {
@@ -737,15 +850,40 @@ async function downloadAndApplyLatest({ actor = 'admin', mode = 'web' } = {}) {
   const tempWorkDir = path.join(os.tmpdir(), `drugstore-dl-${Date.now()}`);
 
   try {
+    setUpdateProgress({
+      ...INITIAL_PROGRESS,
+      state: 'checking',
+      step: 1,
+      totalSteps: 7,
+      percent: 5,
+      label: 'กำลังตรวจสอบแพ็กอัปเดตล่าสุดจาก GitHub...',
+      detail: ''
+    });
+
     const check = await checkForUpdates({ force: true, timeoutMs: 8000 });
     if (!check.success) {
+      const msg = check.checkError || 'ไม่สามารถเชื่อมต่อ GitHub เพื่อตรวจสอบเวอร์ชันใหม่ได้';
+      setUpdateProgress({
+        state: 'error',
+        label: 'ตรวจสอบอัปเดตไม่สำเร็จ',
+        detail: msg,
+        error: msg
+      });
       return {
         success: false,
         offline: check.offline,
-        message: check.checkError || 'ไม่สามารถเชื่อมต่อ GitHub เพื่อตรวจสอบเวอร์ชันใหม่ได้'
+        message: msg
       };
     }
     if (!check.hasUpdate) {
+      setUpdateProgress({
+        state: 'done',
+        step: 7,
+        totalSteps: 7,
+        percent: 100,
+        label: 'ระบบเป็นเวอร์ชันล่าสุดอยู่แล้ว',
+        detail: `v${check.currentVersion}`
+      });
       return {
         success: true,
         alreadyLatest: true,
@@ -755,19 +893,61 @@ async function downloadAndApplyLatest({ actor = 'admin', mode = 'web' } = {}) {
       };
     }
     if (!check.release?.zipUrl) {
+      const msg = 'ไม่พบไฟล์แพ็กอัปเดต (.zip) ใน Release นี้ กรุณาใช้ตัวติดตั้งเต็ม Setup_JHCIS_DrugStore.exe';
+      setUpdateProgress({
+        state: 'error',
+        label: 'ไม่พบไฟล์แพ็กอัปเดต (.zip)',
+        detail: msg,
+        error: msg
+      });
       return {
         success: false,
         requiresFullInstaller: Boolean(check.release?.exeUrl),
         exeUrl: check.release?.exeUrl || null,
         htmlUrl: check.release?.htmlUrl || null,
-        message: 'ไม่พบไฟล์แพ็กอัปเดต (.zip) ใน Release นี้ กรุณาใช้ตัวติดตั้งเต็ม Setup_JHCIS_DrugStore.exe'
+        message: msg
       };
     }
+
+    const targetVersion = `${check.release.version || check.latestVersion}${check.latestBuildNumber ? ` (Build #${check.latestBuildNumber})` : ''}`;
+    const expectedZipSize = Number(check.release.zipSize) || 0;
+    const expectedTotalMb = expectedZipSize ? Number((expectedZipSize / 1048576).toFixed(2)) : 0;
+
+    setUpdateProgress({
+      state: 'downloading',
+      step: 2,
+      totalSteps: 7,
+      percent: 10,
+      targetVersion,
+      downloadedMb: 0,
+      totalMb: expectedTotalMb,
+      label: 'กำลังดาวน์โหลดแพ็กอัปเดตจาก GitHub...',
+      detail: check.release.zipName || 'update.zip',
+      error: null
+    });
 
     fs.mkdirSync(tempWorkDir, { recursive: true });
     const zipDest = path.join(tempWorkDir, check.release.zipName || 'update.zip');
     appendUpdateLog(`DOWNLOADING (${mode}): ${check.release.zipUrl}`);
-    await downloadFile(check.release.zipUrl, zipDest, 45000);
+    await downloadFile(check.release.zipUrl, zipDest, 60000, ({ receivedBytes, totalBytes }) => {
+      const effectiveTotal = totalBytes || expectedZipSize;
+      const dlMb = Number((receivedBytes / 1048576).toFixed(2));
+      const totMb = effectiveTotal ? Number((effectiveTotal / 1048576).toFixed(2)) : 0;
+      const pct = effectiveTotal > 0
+        ? 10 + Math.min(1, receivedBytes / effectiveTotal) * 55
+        : Math.min(60, 10 + dlMb * 4);
+      setUpdateProgress({
+        state: 'downloading',
+        step: 2,
+        totalSteps: 7,
+        percent: pct,
+        targetVersion,
+        downloadedMb: dlMb,
+        totalMb: totMb,
+        label: 'กำลังดาวน์โหลดแพ็กอัปเดตจาก GitHub...',
+        detail: totMb > 0 ? `${dlMb.toFixed(2)} / ${totMb.toFixed(2)} MB` : `${dlMb.toFixed(2)} MB`
+      });
+    });
 
     let expectedSha = '';
     if (check.release.shaUrl) {
@@ -784,8 +964,18 @@ async function downloadAndApplyLatest({ actor = 'admin', mode = 'web' } = {}) {
       rootDir: APP_ROOT,
       actor,
       mode,
-      releaseNotes: check.release.body || ''
+      releaseNotes: check.release.body || '',
+      reportProgress: true
     });
+
+    if (applied.requiresFullInstaller) {
+      setUpdateProgress({
+        state: 'error',
+        label: 'ต้องใช้ตัวติดตั้งเต็ม (.exe)',
+        detail: applied.message,
+        error: applied.message
+      });
+    }
 
     // รีเซ็ต cache เพื่อให้การเช็กครั้งถัดไปเห็นเวอร์ชันใหม่ทันที
     cachedCheck = null;
@@ -796,6 +986,14 @@ async function downloadAndApplyLatest({ actor = 'admin', mode = 'web' } = {}) {
       exeUrl: check.release?.exeUrl || null,
       htmlUrl: check.release?.htmlUrl || null
     };
+  } catch (err) {
+    setUpdateProgress({
+      state: 'error',
+      label: 'อัปเดตไม่สำเร็จ',
+      detail: err.message,
+      error: err.message
+    });
+    throw err;
   } finally {
     updateInProgress = false;
     try { fs.rmSync(tempWorkDir, { recursive: true, force: true }); } catch (e) {}
@@ -834,6 +1032,7 @@ module.exports = {
   isRemoteNewer,
   isProtectedPath,
   checkForUpdates,
+  getUpdateProgress,
   applyUpdateFromZip,
   downloadAndApplyLatest,
   scheduleServerRestart,

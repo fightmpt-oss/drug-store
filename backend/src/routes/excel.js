@@ -351,7 +351,7 @@ router.get('/receipts', (req, res) => {
   }
 });
 
-// แก้ไขรายการยาในใบรับยา (Lot / วันหมดอายุ / จำนวน / ราคาทุน)
+// แก้ไขรายการยาในใบรับยา (เปลี่ยนตัวยา / Lot / วันหมดอายุ / จำนวน / ราคาทุน)
 router.put('/receipts/:receiveno/items/:index', async (req, res) => {
   try {
     const { updateReceiptItem } = require('../services/localStore');
@@ -366,6 +366,29 @@ router.put('/receipts/:receiveno/items/:index', async (req, res) => {
       success: true,
       message: 'แก้ไขรายการในใบรับยาเรียบร้อยแล้ว',
       data: updated
+    });
+  } catch (err) {
+    res.status(err.status || 500).json({ success: false, message: err.message });
+  }
+});
+
+// ลบเฉพาะ 1 รายการยาออกจากใบรับยา (หากลบจนไม่เหลือรายการจะลบใบรับยาให้ด้วย)
+router.delete('/receipts/:receiveno/items/:index', async (req, res) => {
+  try {
+    const { deleteReceiptItem } = require('../services/localStore');
+    const actor = req.user?.displayName || req.user?.username || 'system';
+    const result = await deleteReceiptItem(
+      decodeURIComponent(req.params.receiveno),
+      req.params.index,
+      actor
+    );
+    const label = result.removedItem?.drugname || result.removedItem?.drugcode || '';
+    res.json({
+      success: true,
+      message: result.receiptDeleted
+        ? `ลบรายการสุดท้ายและลบใบรับยา "${result.receiveno}" เรียบร้อยแล้ว`
+        : `ลบรายการ "${label}" ออกจากใบรับยาเรียบร้อยแล้ว`,
+      data: result
     });
   } catch (err) {
     res.status(err.status || 500).json({ success: false, message: err.message });

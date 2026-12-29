@@ -83,9 +83,31 @@ app.use((req, res) => {
   }
 });
 
-// เปิดเบราว์เซอร์ไปยังหน้าระบบ (ใช้เมื่อสั่งรันด้วย --open จาก 1-START.bat / shortcut)
-// ป้องกันการเปิดซ้ำ 2 แท็บติดกันด้วย debounce 8 วินาที
+// เปิดหน้าต่างแอปแบบ Chrome / Edge (--app=...) ไร้แถบ URL (หรือแท็บเบราว์เซอร์ปกติเมื่อส่ง --browser-tab)
+// ป้องกันการเปิดซ้ำ 2 หน้าต่างติดกันด้วย debounce 8 วินาที
 const SHOULD_OPEN_BROWSER = process.argv.includes('--open');
+const FORCE_BROWSER_TAB = process.argv.includes('--browser-tab');
+
+function findAppBrowser() {
+  if (process.platform !== 'win32') return null;
+  const fs = require('fs');
+  const pf = process.env.PROGRAMFILES || 'C:\\Program Files';
+  const pf86 = process.env['PROGRAMFILES(X86)'] || 'C:\\Program Files (x86)';
+  const localApp = process.env.LOCALAPPDATA || '';
+  const candidates = [
+    path.join(pf, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    path.join(pf86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+    localApp ? path.join(localApp, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    path.join(pf86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    path.join(pf, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    localApp ? path.join(localApp, 'Microsoft', 'Edge', 'Application', 'msedge.exe') : ''
+  ];
+  for (const exe of candidates) {
+    if (exe && fs.existsSync(exe)) return exe;
+  }
+  return null;
+}
+
 function openBrowser(url) {
   try {
     const fs = require('fs');
@@ -104,7 +126,16 @@ function openBrowser(url) {
 
     const { spawn } = require('child_process');
     if (process.platform === 'win32') {
-      spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      const appBrowser = FORCE_BROWSER_TAB ? null : findAppBrowser();
+      if (appBrowser) {
+        spawn(
+          appBrowser,
+          [`--app=${url}`, '--start-maximized', '--disable-features=WebContentsForceDark'],
+          { detached: true, stdio: 'ignore', windowsHide: false }
+        ).unref();
+      } else {
+        spawn('cmd.exe', ['/c', 'start', '""', url], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+      }
     } else {
       spawn(process.platform === 'darwin' ? 'open' : 'xdg-open', [url], { detached: true, stdio: 'ignore' }).unref();
     }
@@ -120,7 +151,7 @@ async function start() {
 
   await initPool();
   const server = app.listen(PORT, () => {
-    if (SHOULD_OPEN_BROWSER) openBrowser(`http://localhost:${PORT}`);
+    if (SHOULD_OPEN_BROWSER) openBrowser(`http://localhost:${PORT}/dashboard`);
     const cfg = getConfig();
     const lanAddrs = getLanAddresses(PORT);
     console.log(`=======================================================`);
@@ -165,7 +196,7 @@ async function start() {
       res.on('end', () => {
         if (res.statusCode === 200 && body.includes('JHCIS Drug Stock')) {
           console.log(` ℹ️  ระบบคลังยาทำงานอยู่แล้วที่พอร์ต ${PORT} — เปิดหน้าเว็บเดิม`);
-          if (SHOULD_OPEN_BROWSER) openBrowser(`http://localhost:${PORT}`);
+          if (SHOULD_OPEN_BROWSER) openBrowser(`http://localhost:${PORT}/dashboard`);
           setTimeout(() => process.exit(0), 1500);
         } else {
           console.error(` ❌ พอร์ต ${PORT} ถูกใช้งานโดยโปรแกรมอื่น — กรุณาปิดโปรแกรมนั้น หรือกำหนด PORT ใหม่`);

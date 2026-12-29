@@ -5,9 +5,9 @@ function securityHeaders(req, res, next) {
   res.setHeader('Referrer-Policy', 'same-origin');
   // อนุญาตให้เปิดกล้องสแกน QR Code จากหน้าเว็บตัวเอง (camera=(self))
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(), geolocation=()');
-  // CSP: อนุญาต self + inline + blob/mediastream สำหรับกล้องสแกน QR Code และ Google Fonts
+  // CSP: อนุญาต self + inline + blob/mediastream สำหรับกล้องสแกน QR Code และ Google Fonts + Service Worker/Manifest
   res.setHeader('Content-Security-Policy',
-    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'");
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; img-src 'self' data: blob:; media-src 'self' blob: mediastream:; font-src 'self' data: https://fonts.gstatic.com; connect-src 'self'; worker-src 'self'; manifest-src 'self'");
   next();
 }
 

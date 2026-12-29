@@ -7,6 +7,24 @@
 const express = require('express');
 const router = express.Router();
 const { getConfig, saveConfig, testConnection, getMode, isLive } = require('../config/db');
+const updaterService = require('../services/updaterService');
+
+function sanitizePublicUpdateInfo(info = {}, cfg = {}) {
+  return {
+    success: true,
+    currentVersion: info.currentVersion || updaterService.getCurrentVersion(),
+    currentBuildNumber: info.currentBuildNumber || 0,
+    hasUpdate: Boolean(info.hasUpdate),
+    latestVersion: info.latestVersion || info.currentVersion || updaterService.getCurrentVersion(),
+    latestBuildNumber: info.latestBuildNumber || 0,
+    publishedAt: info.publishedAt || null,
+    releaseNotes: info.releaseNotes || '',
+    repo: info.repo || cfg.updateRepo || 'fightmpt-oss/drug-store',
+    autoUpdateOnLaunch: cfg.autoUpdateOnLaunch !== false,
+    checkedAt: info.checkedAt || new Date().toISOString(),
+    error: info.error || null
+  };
+}
 
 function isLocalRequest(req) {
   const ip = String(req.ip || req.socket?.remoteAddress || '').replace('::ffff:', '');
@@ -116,6 +134,27 @@ router.post('/complete', async (req, res) => {
     });
   } catch (err) {
     res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+// สถานะอัปเดตเวอร์ชันก่อนเข้าสู่ระบบ (Read-Only — เปิดเผยเฉพาะเลขเวอร์ชันและหมายเหตุรีลีส)
+router.get('/update-status', async (req, res) => {
+  const cfg = getConfig();
+  try {
+    const info = await updaterService.checkForUpdates({ force: false, timeoutMs: 3500 });
+    return res.json(sanitizePublicUpdateInfo(info, cfg));
+  } catch (err) {
+    return res.json(sanitizePublicUpdateInfo({ error: err.message }, cfg));
+  }
+});
+
+router.post('/update-check', async (req, res) => {
+  const cfg = getConfig();
+  try {
+    const info = await updaterService.checkForUpdates({ force: true, timeoutMs: 7000 });
+    return res.json(sanitizePublicUpdateInfo(info, cfg));
+  } catch (err) {
+    return res.json(sanitizePublicUpdateInfo({ error: err.message }, cfg));
   }
 });
 

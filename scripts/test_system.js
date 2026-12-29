@@ -1257,6 +1257,71 @@ async function run() {
     `status=${auditXlsxRes.status}, bytes=${auditXlsxBuf.length}`
   );
 
+  // ---------- 16l. RECEIPT ITEM REASSIGN / DELETE + PWA DESKTOP APP ASSETS ----------
+  const moveRecNo = 'REC-MOVE-001';
+  const moveRecCreate = await api('POST', '/api/excel/import', {
+    receiveno: moveRecNo,
+    receivedate: today,
+    supplier: 'รพ.สารภี',
+    sourceType: 'manual',
+    items: [
+      { drugcode: '0002', drugname: 'Amoxicillin 500 mg capsule', lotno: 'LOT-MOV-1', dateexpire: '2028-06-25', amount: 50, costprice: 13 },
+      { drugcode: '0003', drugname: 'Second Item Kept', lotno: 'LOT-KEEP-1', dateexpire: '2028-07-01', amount: 15, costprice: 5 }
+    ]
+  }, TOKEN);
+  const ovBeforeMove = await api('GET', '/api/stock/overview?search=0001&startDate=2026-10-01&endDate=2027-09-30&drugTypeFilter=all&drugFlagFilter=all', null, TOKEN);
+  const bal0001Before = (ovBeforeMove.data?.data?.items || []).find(i => i.drugcode === '0001')?.totalReceived || 0;
+
+  const reassignRes = await api('PUT', `/api/excel/receipts/${encodeURIComponent(moveRecNo)}/items/0`, {
+    drugcode: '0001',
+    drugname: 'Paracetamol 500 mg tablet',
+    lotno: 'LOT-MOV-1',
+    dateexpire: '2028-06-25',
+    amount: 50,
+    costprice: 13
+  }, TOKEN);
+  const ovAfterMove = await api('GET', '/api/stock/overview?search=0001&startDate=2026-10-01&endDate=2027-09-30&drugTypeFilter=all&drugFlagFilter=all', null, TOKEN);
+  const bal0001After = (ovAfterMove.data?.data?.items || []).find(i => i.drugcode === '0001')?.totalReceived || 0;
+  log('RECEIPT ITEM REASSIGN: ย้ายแถวรับยา 0002 → 0001 (50 หน่วย) และยอดรับเข้า 0001 เพิ่มขึ้นจริง',
+    moveRecCreate.status === 200 &&
+    reassignRes.status === 200 &&
+    reassignRes.data?.data?.item?.drugcode === '0001' &&
+    bal0001After === bal0001Before + 50,
+    `move=${reassignRes.status}, 0001_rec=${bal0001Before}->${bal0001After}`
+  );
+
+  const delFirstItemRes = await api('DELETE', `/api/excel/receipts/${encodeURIComponent(moveRecNo)}/items/0`, null, TOKEN);
+  const delLastItemRes = await api('DELETE', `/api/excel/receipts/${encodeURIComponent(moveRecNo)}/items/0`, null, TOKEN);
+  const recAfterRowDeletes = await api('GET', '/api/excel/receipts?limit=50', null, TOKEN);
+  const moveStillExists = (recAfterRowDeletes.data?.data || []).some(r => r.receiveno === moveRecNo);
+  log('RECEIPT ITEM DELETE: ลบทีละแถวได้ไม่กระทบแถวอื่น และลบใบอัตโนมัติเมื่อไม่เหลือรายการ',
+    delFirstItemRes.status === 200 &&
+    delFirstItemRes.data?.data?.remainingItems === 1 &&
+    delFirstItemRes.data?.data?.receiptDeleted === false &&
+    delLastItemRes.status === 200 &&
+    delLastItemRes.data?.data?.remainingItems === 0 &&
+    delLastItemRes.data?.data?.receiptDeleted === true &&
+    !moveStillExists,
+    `del1=${delFirstItemRes.status}(rem=${delFirstItemRes.data?.data?.remainingItems}), del2=${delLastItemRes.status}(recDel=${delLastItemRes.data?.data?.receiptDeleted}), exists=${moveStillExists}`
+  );
+
+  const manifestRes = await fetch(`${BASE}/manifest.json`);
+  const manifestJson = manifestRes.ok ? await manifestRes.json() : {};
+  const swRes = await fetch(`${BASE}/sw.js`);
+  const swText = swRes.ok ? await swRes.text() : '';
+  const iconRes = await fetch(`${BASE}/icons/icon-192.png`);
+  const iconBuf = iconRes.ok ? Buffer.from(await iconRes.arrayBuffer()) : Buffer.alloc(0);
+  const hasPngSig = iconBuf.length > 8 && iconBuf[0] === 0x89 && iconBuf[1] === 0x50 && iconBuf[2] === 0x4e && iconBuf[3] === 0x47;
+  log('PWA DESKTOP APP: เสิร์ฟ manifest.json (standalone), sw.js และ icon-192.png ถูกต้อง',
+    manifestRes.status === 200 &&
+    manifestJson.display === 'standalone' &&
+    swRes.status === 200 &&
+    swText.includes('notificationclick') &&
+    iconRes.status === 200 &&
+    hasPngSig,
+    `manifest=${manifestRes.status}(${manifestJson.display}), sw=${swRes.status}, icon=${iconRes.status}(${iconBuf.length}B)`
+  );
+
 
   // ---------- 3b. ช่องโหว่ที่เคยถูกแทรกและถูกลบออก (regression guard) ----------
   const unlockAttempt = await api('POST', '/api/auth/unlock', { username: 'admin' });
@@ -1265,6 +1330,23 @@ async function run() {
   const setupStatus = await api('GET', '/api/setup/status');
   log('setup/status (public) ตอบได้', setupStatus.status === 200 && setupStatus.data.success === true);
   log('setup: demo mode = ต้องตั้งค่าได้ (setupNeeded)', setupStatus.data.setupNeeded === true, `mode=${setupStatus.data.mode}`);
+
+  const publicUpdateStatus = await api('GET', '/api/setup/update-status');
+  log('setup/update-status (public) ตอบได้พร้อมเวอร์ชันปัจจุบัน',
+    publicUpdateStatus.status === 200 && publicUpdateStatus.data?.success === true && Boolean(publicUpdateStatus.data?.currentVersion),
+    `ver=${publicUpdateStatus.data?.currentVersion}, hasUpdate=${publicUpdateStatus.data?.hasUpdate}`
+  );
+
+  const updateProgressRes = await api('GET', '/api/settings/update/progress', null, TOKEN);
+  log('settings/update/progress ตอบได้พร้อม state และ percent (0-100)',
+    updateProgressRes.status === 200 &&
+    updateProgressRes.data?.success === true &&
+    typeof updateProgressRes.data?.state === 'string' &&
+    typeof updateProgressRes.data?.percent === 'number' &&
+    updateProgressRes.data.percent >= 0 &&
+    updateProgressRes.data.percent <= 100,
+    `state=${updateProgressRes.data?.state}, percent=${updateProgressRes.data?.percent}`
+  );
 
   // complete ด้วย host ที่เชื่อมไม่ได้ (config แยกของเทส) → 502 บันทึกแต่เชื่อมไม่ได้
   const setupTry = await api('POST', '/api/setup/complete', { host: '10.255.255.1', port: 3333, user: 'root', password: 'x', database: 'jhcisdb' }, null);

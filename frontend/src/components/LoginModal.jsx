@@ -19,9 +19,16 @@ import {
   Check,
   ChevronDown,
   HelpCircle,
-  QrCode
+  QrCode,
+  CloudDownload,
+  Building2,
+  Activity,
+  FileCheck2,
+  Sparkles,
+  X
 } from 'lucide-react';
 import { api } from '../services/api';
+import LoginPillsCanvas from './LoginPillsCanvas';
 
 export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnectionChanged }) {
   // Current Step: 'db_setup' (ขั้นที่ 1: เชื่อมต่อฐานข้อมูล) | 'login' (ขั้นที่ 2: เลือกผู้ใช้ & รหัสผ่าน) | 'mfa' (ขั้นที่ 3: 2FA OTP)
@@ -68,10 +75,32 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
   const [verifyingRecovery, setVerifyingRecovery] = useState(false);
   const [recoveryError, setRecoveryError] = useState(null);
 
-  // ตรวจสอบการเชื่อมต่อฐานข้อมูลก่อนเสมอเมื่อเปิดระบบ
+  // Pre-Login Update Status State (Read-Only)
+  const [publicUpdate, setPublicUpdate] = useState(null);
+  const [checkingPublicUpdate, setCheckingPublicUpdate] = useState(false);
+  const [showUpdateModal, setShowUpdateModal] = useState(false);
+
+  // ตรวจสอบการเชื่อมต่อฐานข้อมูล + สถานะเวอร์ชันก่อนเสมอเมื่อเปิดระบบ
   useEffect(() => {
     checkInitialConnection();
+    api.getPublicUpdateStatus()
+      .then((res) => {
+        if (res && res.success) setPublicUpdate(res);
+      })
+      .catch(() => {});
   }, []);
+
+  const handleCheckPublicUpdate = async () => {
+    setCheckingPublicUpdate(true);
+    try {
+      const res = await api.checkPublicUpdates();
+      if (res && res.success) setPublicUpdate(res);
+    } catch (e) {
+      // keep existing state cleanly
+    } finally {
+      setCheckingPublicUpdate(false);
+    }
+  };
 
   const checkInitialConnection = async () => {
     setCheckingDb(true);
@@ -312,34 +341,175 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
     setTimeout(() => setCopiedRecovery(false), 2000);
   };
 
-  // ข้อมูลผู้ใช้ที่เลือกอยู่
+  // ข้อมูลผู้ใช้ที่เลือกอยู่ & ข้อมูลหน่วยบริการ
   const activeUserObj = usersList.find(u => u.username === selectedUsername);
+  const displayPcuCode = setupStatus?.pcucode || pcucode || '';
+  const displayFacilityName = setupStatus?.pcuname
+    || (displayPcuCode ? `หน่วยบริการรหัส ${displayPcuCode}` : 'โรงพยาบาลส่งเสริมสุขภาพตำบล');
+  const displayVerLabel = publicUpdate?.currentVersion
+    ? `v${publicUpdate.currentVersion}${publicUpdate.currentBuildNumber ? ` (#${publicUpdate.currentBuildNumber})` : ''}`
+    : 'v1.1.0';
+  const latestVerLabel = publicUpdate?.latestVersion
+    ? `v${publicUpdate.latestVersion}${publicUpdate.latestBuildNumber ? ` (#${publicUpdate.latestBuildNumber})` : ''}`
+    : displayVerLabel;
 
   return (
-    <div className="fixed inset-0 z-50 bg-gradient-to-br from-slate-900 via-teal-950 to-slate-900 flex flex-col items-center p-4 py-6 overflow-y-auto text-slate-800 selection:bg-emerald-200">
-      <div className="my-auto w-full flex flex-col items-center">
+    <div className="fixed inset-0 z-50 bg-slate-950 flex flex-col lg:flex-row overflow-y-auto lg:overflow-hidden text-slate-800 selection:bg-emerald-200">
+      {/* Interactive falling pills canvas triggered on mouse move */}
+      <LoginPillsCanvas />
 
-      {/* Header Bar ด้านบนสุด */}
-      <div className="text-center text-white mb-5 space-y-2 max-w-lg">
-        <div className="w-14 h-14 rounded-2xl bg-gradient-to-tr from-emerald-500 to-teal-400 text-white flex items-center justify-center mx-auto shadow-lg shadow-emerald-950/40">
-          <Package className="w-8 h-8" />
-        </div>
-        <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight drop-shadow-sm">
-          ระบบบริหารคลังยา รพ.สต.
-        </h1>
-        <div className="text-xs sm:text-sm text-emerald-200/90 font-medium tracking-wide">
-          JHCIS Drug Store & Drug Stock • โรงพยาบาลส่งเสริมสุขภาพตำบล
-        </div>
-        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/10 text-emerald-100 text-xs font-semibold backdrop-blur-xs border border-white/15">
-          <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>ความปลอดภัย 2 ชั้น (Google Authenticator / Microsoft Authenticator)</span>
+      {/* ==================================================================== */}
+      {/* LEFT HERO PANEL (Dashboard Takwang Split-Screen Style)               */}
+      {/* ==================================================================== */}
+      <div className="relative z-10 lg:w-1/2 shrink-0 bg-linear-to-br from-slate-950 via-emerald-950 to-teal-950 text-white px-6 py-8 sm:px-10 sm:py-10 lg:px-12 lg:py-12 flex flex-col justify-center overflow-hidden">
+        {/* Soft atmospheric glow */}
+        <div className="pointer-events-none absolute -top-24 -left-24 w-80 h-80 rounded-full bg-emerald-500/20 blur-3xl" />
+        <div className="pointer-events-none absolute -bottom-24 right-0 w-96 h-96 rounded-full bg-teal-400/15 blur-3xl" />
+        <div className="pointer-events-none absolute top-1/3 right-10 w-48 h-48 rounded-full bg-sky-400/10 blur-3xl" />
+
+        <div className="relative z-10 max-w-xl mx-auto lg:mx-0 w-full">
+          {/* Brand + Clickable Version/Update Pill */}
+          <div className="flex flex-wrap items-center gap-3.5 mb-6">
+            <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-white p-1 shadow-lg shadow-black/25 flex items-center justify-center shrink-0 overflow-hidden">
+              <img
+                src="/icons/icon-192.png"
+                alt="คลังยา รพ.สต."
+                className="w-full h-full object-cover rounded-full"
+                onError={(e) => { e.currentTarget.style.display = 'none'; }}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <span className="text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                ระบบบริหารคลังยา รพ.สต.
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowUpdateModal(true)}
+                title="ตรวจสอบและดูรายละเอียดเวอร์ชันล่าสุดจาก GitHub"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-400/20 hover:bg-emerald-400/30 border border-emerald-300/35 text-emerald-100 text-[11px] font-bold transition-colors cursor-pointer"
+              >
+                <CloudDownload className="w-3.5 h-3.5 text-emerald-300" />
+                <span>{displayVerLabel}</span>
+                {publicUpdate?.hasUpdate && (
+                  <span className="w-2 h-2 rounded-full bg-yellow-300 animate-pulse" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Connected Unit Tag */}
+          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-300/30 text-emerald-100 text-xs font-semibold mb-3.5">
+            <Building2 className="w-3.5 h-3.5 text-emerald-300" />
+            <span>
+              {setupStatus?.isConnected || isLive
+                ? 'หน่วยบริการที่เชื่อมต่อระบบ JHCIS'
+                : 'รอตั้งค่าการเชื่อมต่อฐานข้อมูล JHCIS'}
+            </span>
+          </div>
+
+          {/* Facility Headline */}
+          <h1 className="text-2xl sm:text-3xl lg:text-[34px] font-black leading-tight tracking-tight text-white drop-shadow-xs">
+            {displayFacilityName}
+          </h1>
+          <div className="text-sm sm:text-[15px] font-semibold text-emerald-200 mt-1.5 mb-3">
+            {displayPcuCode ? `รหัสหน่วยบริการ: ${displayPcuCode}` : 'JHCIS Drug Store & Stock Card Engine'}
+            {setupStatus?.isConnected || isLive ? ' • เชื่อมต่อพร้อมใช้งาน' : ''}
+          </div>
+          <p className="text-sm sm:text-[15px] text-slate-200/85 leading-relaxed mb-6">
+            ศูนย์บริหารคลังยา เวชภัณฑ์ บัญชีคุมสต็อกการ์ด และเฝ้าระวังความปลอดภัยด้านยาครบวงจรสำหรับ รพ.สต.
+          </p>
+
+          {/* 4 Feature Highlights */}
+          <div className="space-y-2.5 mb-6 text-[13px] sm:text-sm text-slate-100/90">
+            <div className="flex items-start gap-3">
+              <Package className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
+              <span>บัญชีคุมคลังยา (Stock Card) คำนวณยอดยกมา–รับเข้า–จ่ายออก JHCIS และจัดเรียงวันหมดอายุแบบ FEFO</span>
+            </div>
+            <div className="flex items-start gap-3">
+              <QrCode className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
+              <span>นำเข้าใบรับยา Excel / PDF อัตโนมัติ และเบิกยาคลังในไปจุดจ่ายยาเคาน์เตอร์ด้วยการสแกน QR Code</span>
+            </div>
+            <div className="flex items-start gap-3">
+              <Activity className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
+              <span>เฝ้าระวังความปลอดภัย Triple Whammy และระบบตรวจความผิดปกติสต็อกทั้งระบบ (Stock Health Audit)</span>
+            </div>
+            <div className="flex items-start gap-3">
+              <FileCheck2 className="w-4 h-4 text-emerald-300 shrink-0 mt-1" />
+              <span>ตรวจสอบ Drug Catalogue สปสช. และรหัสยาสมุนไพร DTAM 24 หลัก พร้อมตรวจสอบขนาดบรรจุอัตโนมัติ</span>
+            </div>
+          </div>
+
+          {/* Security Banner */}
+          <div className="rounded-2xl bg-white/8 border border-emerald-200/20 backdrop-blur-xs p-4 flex items-start gap-3 text-xs sm:text-[13px] text-slate-100/90 leading-relaxed">
+            <Lock className="w-4 h-4 text-emerald-300 shrink-0 mt-0.5" />
+            <div>
+              <strong className="text-white">ความปลอดภัยระดับสูงสุด</strong> ระบบทำงานบนเครือข่ายภายในของหน่วยงาน ยืนยันตัวตน 2 ชั้น (รหัสผ่าน JHCIS + 2FA Authenticator) และเชื่อมต่อฐานข้อมูล <code className="text-emerald-200 font-semibold">jhcisdb</code> ในโหมดอ่านอย่างเดียว (Read-Only 100%)
+            </div>
+          </div>
+
+          {/* Playful subtle hint */}
+          <div className="mt-4 inline-flex items-center gap-1.5 text-[11px] text-emerald-200/75">
+            <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+            <span>ลองเลื่อนเมาส์หรือคลิกพื้นที่ว่างเพื่อโปรยเม็ดยา</span>
+          </div>
         </div>
       </div>
 
-      {/* Main Container Card */}
-      <div className={`bg-white rounded-3xl shadow-2xl w-full border border-teal-100/50 transition-all duration-300 p-6 sm:p-8 ${
-        currentStep === 'mfa' ? 'max-w-lg' : currentStep === 'db_setup' ? 'max-w-lg' : 'max-w-md'
-      }`}>
+      {/* ==================================================================== */}
+      {/* RIGHT AUTH PANEL                                                     */}
+      {/* ==================================================================== */}
+      <div className="relative z-20 flex-1 lg:w-1/2 flex flex-col items-center justify-center p-4 sm:p-6 lg:p-8 lg:overflow-y-auto bg-[radial-gradient(circle_at_top_right,#ecfdf5_0%,#f8fafc_55%,#f1f5f9_100%)]">
+        {/* Main Container Card */}
+        <div className={`bg-white/95 backdrop-blur-xs rounded-2xl shadow-xl shadow-emerald-950/8 w-full border border-slate-200/90 transition-all duration-300 p-5 sm:p-7 ${
+          currentStep === 'mfa' ? 'max-w-lg' : currentStep === 'db_setup' ? 'max-w-lg' : 'max-w-[456px]'
+        }`}>
+          {/* Card Header (Dashboard Takwang style: brand + circular Update & Gear buttons) */}
+          <div className="flex items-center justify-between gap-3 pb-4 mb-4 border-b border-slate-100">
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-11 h-11 rounded-full bg-emerald-50 border border-emerald-200 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                <img
+                  src="/icons/icon-192.png"
+                  alt="Logo"
+                  className="w-full h-full object-cover rounded-full"
+                  onError={(e) => { e.currentTarget.style.display = 'none'; }}
+                />
+              </div>
+              <div className="min-w-0">
+                <h2 className="text-lg font-extrabold text-slate-900 leading-tight">
+                  เข้าสู่ระบบ
+                </h2>
+                <div className="text-xs text-slate-500 truncate mt-0.5">
+                  ระบบบริหารคลังยาสำหรับเจ้าหน้าที่ รพ.สต.
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setShowUpdateModal(true)}
+                title="ตรวจสอบและดูรายละเอียดเวอร์ชันล่าสุดจาก GitHub"
+                className="relative w-9 h-9 rounded-full border border-slate-200 bg-slate-100 hover:bg-emerald-50 hover:border-emerald-300 text-slate-600 hover:text-emerald-700 flex items-center justify-center transition-colors cursor-pointer"
+              >
+                <CloudDownload className="w-4 h-4" />
+                {publicUpdate?.hasUpdate && (
+                  <span className="absolute top-0.5 right-0.5 w-2.5 h-2.5 rounded-full bg-amber-400 border-2 border-white animate-pulse" />
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCurrentStep(prev => (prev === 'db_setup' && setupStatus?.isConnected ? 'login' : 'db_setup'))}
+                title="ตั้งค่าการเชื่อมต่อฐานข้อมูล JHCIS"
+                className={`w-9 h-9 rounded-full border flex items-center justify-center transition-colors cursor-pointer ${
+                  currentStep === 'db_setup'
+                    ? 'border-emerald-300 bg-emerald-50 text-emerald-700'
+                    : 'border-slate-200 bg-slate-100 hover:bg-slate-200 text-slate-600 hover:text-slate-800'
+                }`}
+              >
+                <Settings className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
 
         {/* 3-Step Breadcrumb Progress Indicator */}
         <div className="flex items-center justify-between pb-3.5 border-b border-slate-100 text-xs mb-5">
@@ -963,19 +1133,104 @@ export default function LoginModal({ onLoginSuccess, isLive, pcucode, onConnecti
           </div>
         )}
 
+        </div>
+
+        {/* Footer Strip ด้านล่างการ์ด */}
+        <footer className="mt-4 text-center text-slate-500 text-xs space-y-1 max-w-[456px]">
+          <p className="font-semibold text-slate-700">
+            ระบบบริหารคลังยาและ Drug Stock สำหรับ รพ.สต. ({displayVerLabel})
+          </p>
+          <p className="text-[11px] text-slate-400">
+            เชื่อมต่อ JHCIS (Read-Only) • ยืนยันตัวตน 2 ชั้น (2FA Authenticator)
+          </p>
+        </footer>
       </div>
 
-      {/* Footer ด้านล่างสุด */}
-      <footer className="mt-6 text-center text-emerald-100/70 text-xs space-y-1">
-        <p className="font-medium text-white/90">
-          ระบบบริหารคลังยาและ Drug Stock สำหรับโรงพยาบาลส่งเสริมสุขภาพตำบล (รพ.สต.)
-        </p>
-        <p className="text-[11px] text-emerald-200/60">
-          เชื่อมต่อฐานข้อมูล JHCIS • ปลอดภัยด้วยการยืนยันตัวตน 2 ขั้นตอน (2FA Google / Microsoft Authenticator)
-        </p>
-      </footer>
+      {/* Pre-Login Cloud Update Status Modal (Read-Only) */}
+      {showUpdateModal && (
+        <div className="fixed inset-0 z-[60] bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl shadow-2xl border border-slate-200 max-w-md w-full p-5 sm:p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3">
+                <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                  publicUpdate?.hasUpdate ? 'bg-amber-100 text-amber-700' : 'bg-emerald-100 text-emerald-700'
+                }`}>
+                  <CloudDownload className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-base font-extrabold text-slate-900">ตรวจสอบเวอร์ชันระบบ</h3>
+                  <div className="text-xs text-slate-500">GitHub Auto-Update ({publicUpdate?.repo || 'fightmpt-oss/drug-store'})</div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowUpdateModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer"
+                title="ปิดหน้าต่าง"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
 
-      </div>
+            <div className="grid grid-cols-2 gap-2.5 text-xs">
+              <div className="p-3 rounded-xl bg-slate-50 border border-slate-200">
+                <div className="text-slate-500 font-semibold">เวอร์ชันปัจจุบัน</div>
+                <div className="text-sm font-black text-slate-900 mt-0.5 tabular-nums">{displayVerLabel}</div>
+              </div>
+              <div className={`p-3 rounded-xl border ${
+                publicUpdate?.hasUpdate ? 'bg-amber-50 border-amber-200' : 'bg-emerald-50 border-emerald-200'
+              }`}>
+                <div className={publicUpdate?.hasUpdate ? 'text-amber-700 font-semibold' : 'text-emerald-700 font-semibold'}>
+                  ล่าสุดบน GitHub
+                </div>
+                <div className={`text-sm font-black mt-0.5 tabular-nums ${
+                  publicUpdate?.hasUpdate ? 'text-amber-900' : 'text-emerald-900'
+                }`}>
+                  {latestVerLabel}
+                </div>
+              </div>
+            </div>
+
+            {publicUpdate?.hasUpdate ? (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                พบเวอร์ชันใหม่ <strong>{latestVerLabel}</strong> บน GitHub!
+                <br />
+                • เปิดผ่าน <strong>1-START.bat / แอปเดสก์ท็อป</strong> ระบบจะอัปเดตให้เองตอนเปิดเครื่อง (ถ้าเปิดอัปเดตอัตโนมัติไว้)
+                <br />
+                • หรือเข้าสู่ระบบด้วยบัญชี <strong>Admin</strong> แล้วกดอัปเดตในเมนู <strong>ตั้งค่า JHCIS</strong>
+              </div>
+            ) : (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <span>
+                  {publicUpdate?.error
+                    ? `ตรวจสอบ GitHub ออนไลน์ไม่ได้ชั่วคราว (${publicUpdate.error}) — ยังใช้งานได้ตามปกติ`
+                    : 'ระบบของคุณเป็นเวอร์ชันล่าสุดแล้ว'}
+                </span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={handleCheckPublicUpdate}
+                disabled={checkingPublicUpdate}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-60 text-white text-xs font-bold transition-colors cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingPublicUpdate ? 'animate-spin' : ''}`} />
+                <span>{checkingPublicUpdate ? 'กำลังตรวจ...' : 'ตรวจเวอร์ชันใหม่'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowUpdateModal(false)}
+                className="px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer"
+              >
+                ปิด
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

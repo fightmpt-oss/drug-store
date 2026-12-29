@@ -25,6 +25,7 @@ import {
   VolumeX,
   ArrowRight,
   MonitorCheck,
+  MonitorDown,
   Info
 } from 'lucide-react';
 
@@ -54,6 +55,14 @@ export default function Navbar({
     return typeof Notification !== 'undefined' ? Notification.permission : 'unsupported';
   });
   const notifRef = useRef(null);
+  const installGuideRef = useRef(null);
+
+  const [isStandalone, setIsStandalone] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return Boolean(window.matchMedia?.('(display-mode: standalone)')?.matches || window.navigator?.standalone === true);
+  });
+  const [deferredInstallPrompt, setDeferredInstallPrompt] = useState(null);
+  const [showInstallGuide, setShowInstallGuide] = useState(false);
 
   const isSecureContext = typeof window !== 'undefined' ? Boolean(window.isSecureContext) : true;
 
@@ -62,9 +71,15 @@ export default function Navbar({
       if (notifRef.current && !notifRef.current.contains(event.target)) {
         setIsNotifOpen(false);
       }
+      if (installGuideRef.current && !installGuideRef.current.contains(event.target)) {
+        setShowInstallGuide(false);
+      }
     };
     const handleKeyDown = (event) => {
-      if (event.key === 'Escape') setIsNotifOpen(false);
+      if (event.key === 'Escape') {
+        setIsNotifOpen(false);
+        setShowInstallGuide(false);
+      }
     };
     const handleSoundSync = (e) => {
       if (e?.detail && typeof e.detail.enabled === 'boolean') {
@@ -78,18 +93,60 @@ export default function Navbar({
         setNotifPerm(Notification.permission);
       }
     };
+    const handleBeforeInstall = (e) => {
+      e.preventDefault();
+      setDeferredInstallPrompt(e);
+    };
+    const handleAppInstalled = () => {
+      setIsStandalone(true);
+      setDeferredInstallPrompt(null);
+      setShowInstallGuide(false);
+    };
+    const mediaQuery = typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(display-mode: standalone)')
+      : null;
+    const handleDisplayModeChange = (e) => {
+      if (e.matches) setIsStandalone(true);
+    };
 
     document.addEventListener('mousedown', handleClickOutside);
     document.addEventListener('keydown', handleKeyDown);
     window.addEventListener('jhcis:alert-sound-changed', handleSoundSync);
     window.addEventListener('jhcis:desktop-permission-changed', handlePermSync);
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall);
+    window.addEventListener('appinstalled', handleAppInstalled);
+    if (mediaQuery?.addEventListener) {
+      mediaQuery.addEventListener('change', handleDisplayModeChange);
+    }
     return () => {
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
       window.removeEventListener('jhcis:alert-sound-changed', handleSoundSync);
       window.removeEventListener('jhcis:desktop-permission-changed', handlePermSync);
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall);
+      window.removeEventListener('appinstalled', handleAppInstalled);
+      if (mediaQuery?.removeEventListener) {
+        mediaQuery.removeEventListener('change', handleDisplayModeChange);
+      }
     };
   }, []);
+
+  const handleInstallDesktopApp = async () => {
+    if (deferredInstallPrompt) {
+      try {
+        deferredInstallPrompt.prompt();
+        const choice = await deferredInstallPrompt.userChoice;
+        if (choice?.outcome === 'accepted') {
+          setDeferredInstallPrompt(null);
+          setShowInstallGuide(false);
+        }
+      } catch (e) {
+        setShowInstallGuide(true);
+      }
+      return;
+    }
+    setShowInstallGuide(prev => !prev);
+  };
 
   const expiredCount = stockAlerts?.expired?.count || 0;
   const nearExpiryCount = stockAlerts?.nearExpiry?.count || 0;
@@ -162,8 +219,53 @@ export default function Navbar({
             </div>
           </div>
 
-          {/* Right Controls: Database Badge + Notification Center + User Profile + Logout */}
+          {/* Right Controls: Install App + Database Badge + Notification Center + User Profile + Logout */}
           <div className="flex items-center space-x-1.5 sm:space-x-2.5 shrink-0 ml-auto">
+
+            {/* Install as Desktop App (PWA) button — hides automatically in standalone mode */}
+            {!isStandalone && (
+              <div className="relative shrink-0" ref={installGuideRef}>
+                <button
+                  type="button"
+                  onClick={handleInstallDesktopApp}
+                  title="ติดตั้งเป็นโปรแกรมหน้าจอเดสก์ท็อป (ไม่มีแถบ URL)"
+                  className="flex items-center space-x-1 px-2 sm:px-2.5 py-1 rounded-full text-[10px] sm:text-xs font-bold border border-teal-200 bg-teal-50 hover:bg-teal-100 text-teal-800 transition-colors shadow-2xs cursor-pointer"
+                >
+                  <MonitorDown className="w-3.5 h-3.5 shrink-0 text-teal-700" />
+                  <span className="hidden md:inline whitespace-nowrap">ติดตั้งแอป</span>
+                </button>
+
+                {showInstallGuide && (
+                  <div className="fixed sm:absolute right-2 sm:right-0 top-14 sm:top-auto sm:mt-2 w-[calc(100vw-1rem)] sm:w-80 bg-white rounded-2xl shadow-2xl border border-slate-200 z-50 p-3.5 space-y-2 text-xs text-slate-700">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-900 flex items-center gap-1.5">
+                        <MonitorDown className="w-4 h-4 text-teal-600" />
+                        วิธีติดตั้งเป็นแอปเดสก์ท็อป
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => setShowInstallGuide(false)}
+                        className="text-slate-400 hover:text-slate-700 text-xs font-bold cursor-pointer"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                    {isSecureContext ? (
+                      <p className="leading-relaxed">
+                        ใน <strong>Chrome / Edge</strong> กดเมนู <strong className="px-1 rounded bg-slate-100">⋮</strong> มุมขวาบน → <strong>บันทึกและแชร์</strong> (หรือแอป) → <strong>ติดตั้งหน้านี้เป็นแอป</strong> เพื่อเปิดใช้งานแบบหน้าต่างโปรแกรมไร้แถบ URL
+                      </p>
+                    ) : (
+                      <p className="leading-relaxed">
+                        ปุ่มติดตั้งอัตโนมัติของ Chrome จะใช้งานได้เมื่อเปิดผ่าน <strong>http://localhost:5050</strong> (บนเครื่องแม่ข่าย) — หรือกดเมนู <strong className="px-1 rounded bg-slate-100">⋮</strong> → <strong>บันทึกและแชร์</strong> → <strong>สร้างทางลัด</strong> และติ๊ก <strong>เปิดเป็นหน้าต่าง</strong>
+                      </p>
+                    )}
+                    <div className="text-[11px] text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-2.5 py-1.5">
+                      เมื่อเปิดผ่าน <strong>1-START.bat</strong> หรือ <strong>START_SILENT.vbs</strong> ระบบจะเปิดเป็นหน้าต่างแอปไร้แถบ URL ให้อัตโนมัติอยู่แล้ว
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* DB status pill */}
             <div

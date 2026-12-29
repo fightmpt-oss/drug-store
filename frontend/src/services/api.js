@@ -127,6 +127,15 @@ export const api = {
     });
   },
 
+  // Pre-login read-only update status (non-sensitive fields only)
+  async getPublicUpdateStatus() {
+    return request(`/setup/update-status`);
+  },
+
+  async checkPublicUpdates() {
+    return request(`/setup/update-check`, { method: 'POST' });
+  },
+
   // Drug Stock Overview & List
   async getStockOverview(params = {}) {
     const query = new URLSearchParams(params).toString();
@@ -305,6 +314,12 @@ export const api = {
     return request(`/excel/receipts/${encodeURIComponent(receiveno)}/items/${index}`, {
       method: 'PUT',
       body: JSON.stringify(payload)
+    });
+  },
+
+  async deleteReceiptItem(receiveno, index) {
+    return request(`/excel/receipts/${encodeURIComponent(receiveno)}/items/${index}`, {
+      method: 'DELETE'
     });
   },
 
@@ -698,6 +713,10 @@ export const api = {
     return request('/settings/update/check', {
       method: 'POST'
     });
+  },
+
+  async getUpdateProgress() {
+    return request('/settings/update/progress');
   },
 
   async applySystemUpdate() {

@@ -41,8 +41,9 @@ export default function ExcelImportView({ onImportSuccess }) {
   const [recentReceipts, setRecentReceipts] = useState([]);
   const [expandedReceiptNo, setExpandedReceiptNo] = useState(null);
   const [editingReceiptKey, setEditingReceiptKey] = useState(null);
-  const [editItemForm, setEditItemForm] = useState({ lotno: '', dateexpire: '', amount: '', costprice: '' });
+  const [editItemForm, setEditItemForm] = useState({ drugcode: '', drugname: '', lotno: '', dateexpire: '', amount: '', costprice: '' });
   const [savingReceiptEdit, setSavingReceiptEdit] = useState(false);
+  const [deletingReceiptItemKey, setDeletingReceiptItemKey] = useState(null);
   const [deletingReceiptNo, setDeletingReceiptNo] = useState(null);
   const [savedFilesInfo, setSavedFilesInfo] = useState({ folderPath: '', files: [] });
   const [deletingFileKey, setDeletingFileKey] = useState(null);
@@ -81,6 +82,8 @@ export default function ExcelImportView({ onImportSuccess }) {
   const handleStartEditReceiptItem = (receiveno, idx, item) => {
     setEditingReceiptKey(`${receiveno}::${idx}`);
     setEditItemForm({
+      drugcode: item.drugcode || '',
+      drugname: item.drugname || '',
       lotno: item.lotno || '',
       dateexpire: item.dateexpire || '',
       amount: String(item.amount ?? 0),
@@ -93,6 +96,8 @@ export default function ExcelImportView({ onImportSuccess }) {
     setError(null);
     try {
       const res = await api.updateReceiptItem(receiveno, idx, {
+        drugcode: editItemForm.drugcode.trim(),
+        drugname: editItemForm.drugname.trim(),
         lotno: editItemForm.lotno.trim(),
         dateexpire: editItemForm.dateexpire.trim(),
         amount: Number(editItemForm.amount) || 0,
@@ -108,6 +113,34 @@ export default function ExcelImportView({ onImportSuccess }) {
       setError(err.message || 'เกิดข้อผิดพลาดในการแก้ไขรายการใบรับยา');
     } finally {
       setSavingReceiptEdit(false);
+    }
+  };
+
+  const handleDeleteReceiptItem = async (receiveno, idx, item) => {
+    if (!receiveno) return;
+    const itemName = item?.drugname || item?.drugcode || `ลำดับ ${idx + 1}`;
+    const confirmed = window.confirm(
+      `ยืนยันลบรายการ "${itemName}" (Lot: ${item?.lotno || '-'}, จำนวน ${Number(item?.amount || 0).toLocaleString()}) ออกจากใบรับยา "${receiveno}" หรือไม่?\n\n⚠️ หากเป็นรายการสุดท้าย ระบบจะลบใบรับยานี้ทั้งใบ`
+    );
+    if (!confirmed) return;
+    const rowKey = `${receiveno}::${idx}`;
+    setDeletingReceiptItemKey(rowKey);
+    setError(null);
+    try {
+      const res = await api.deleteReceiptItem(receiveno, idx);
+      if (res.success) {
+        if (editingReceiptKey === rowKey) setEditingReceiptKey(null);
+        if (res.data?.receiptDeleted && expandedReceiptNo === receiveno) {
+          setExpandedReceiptNo(null);
+        }
+        await loadReceiptsAndFiles();
+      } else {
+        setError(res.message || 'ไม่สามารถลบรายการยาออกจากใบรับยาได้');
+      }
+    } catch (err) {
+      setError(err.message || 'เกิดข้อผิดพลาดในการลบรายการยาออกจากใบรับยา');
+    } finally {
+      setDeletingReceiptItemKey(null);
     }
   };
 
@@ -144,6 +177,7 @@ export default function ExcelImportView({ onImportSuccess }) {
   // Drug Picker Modal State (แทนที่ native select ที่สร้าง 940,000 DOM nodes จนหน้าค้าง)
   const [pickerState, setPickerState] = useState({
     isOpen: false,
+    mode: 'preview',
     rowIndex: null,
     search: '',
     initialQuery: ''
@@ -503,19 +537,40 @@ export default function ExcelImportView({ onImportSuccess }) {
     const firstWord = clean.split(/[\s,()\/]+/)[0] || '';
     setPickerState({
       isOpen: true,
+      mode: 'preview',
       rowIndex: index,
       search: firstWord.length >= 3 ? firstWord : (clean || defaultQuery),
       initialQuery: defaultQuery
     });
   };
 
+  const openDrugPickerForReceiptEdit = (defaultQuery = '') => {
+    const clean = (defaultQuery || '').replace(/[0-9]+(\.[0-9]+)?\s*(mg|ml|cap|tab|inj|syr|susp|g|gm)/gi, '').trim();
+    const firstWord = clean.split(/[\s,()\/]+/)[0] || '';
+    setPickerState({
+      isOpen: true,
+      mode: 'edit_receipt_item',
+      rowIndex: null,
+      search: firstWord.length >= 3 ? firstWord : (clean || defaultQuery),
+      initialQuery: defaultQuery
+    });
+  };
+
   const closeDrugPicker = () => {
-    setPickerState({ isOpen: false, rowIndex: null, search: '', initialQuery: '' });
+    setPickerState({ isOpen: false, mode: 'preview', rowIndex: null, search: '', initialQuery: '' });
   };
 
   const handleSelectFromPicker = (selectedDrug) => {
-    if (pickerState.rowIndex !== null && selectedDrug) {
-      handleDrugCodeChange(pickerState.rowIndex, selectedDrug.drugcode);
+    if (selectedDrug) {
+      if (pickerState.mode === 'edit_receipt_item') {
+        setEditItemForm(f => ({
+          ...f,
+          drugcode: selectedDrug.drugcode,
+          drugname: selectedDrug.drugname
+        }));
+      } else if (pickerState.rowIndex !== null) {
+        handleDrugCodeChange(pickerState.rowIndex, selectedDrug.drugcode);
+      }
     }
     closeDrugPicker();
   };
@@ -1622,8 +1677,34 @@ export default function ExcelImportView({ onImportSuccess }) {
                                         const isEditing = editingReceiptKey === rowKey;
                                         return (
                                           <tr key={idx} className={isEditing ? 'bg-amber-50/60' : ''}>
-                                            <td className="py-1.5 px-2.5 font-mono text-slate-700">{it.drugcode}</td>
-                                            <td className="py-1.5 px-2.5 text-slate-800 font-medium">{it.drugname || '-'}</td>
+                                            <td className="py-1.5 px-2.5 font-mono text-slate-700">
+                                              {isEditing ? (
+                                                <div className="space-y-1">
+                                                  <div className="font-mono text-[11px] font-bold text-slate-800">{editItemForm.drugcode}</div>
+                                                  {editItemForm.drugcode !== it.drugcode && (
+                                                    <span className="inline-block px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10px] font-sans font-bold">
+                                                      ย้ายไปยาใหม่
+                                                    </span>
+                                                  )}
+                                                </div>
+                                              ) : it.drugcode}
+                                            </td>
+                                            <td className="py-1.5 px-2.5 text-slate-800 font-medium">
+                                              {isEditing ? (
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                  <span className="font-semibold text-slate-900">{editItemForm.drugname || '-'}</span>
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => openDrugPickerForReceiptEdit(editItemForm.drugname || it.drugname || '')}
+                                                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[10px] font-bold cursor-pointer"
+                                                    title="ย้ายรายการรับยานี้ (Lot/Exp/จำนวน) ไปยังรหัสยาอื่นใน JHCIS"
+                                                  >
+                                                    <Search className="w-3 h-3" />
+                                                    <span>เปลี่ยนยา</span>
+                                                  </button>
+                                                </div>
+                                              ) : (it.drugname || '-')}
+                                            </td>
                                             <td className="py-1.5 px-2.5 font-mono text-slate-600">
                                               {isEditing ? (
                                                 <input
@@ -1689,15 +1770,26 @@ export default function ExcelImportView({ onImportSuccess }) {
                                                   </button>
                                                 </div>
                                               ) : (
-                                                <button
-                                                  type="button"
-                                                  onClick={() => handleStartEditReceiptItem(r.receiveno, idx, it)}
-                                                  className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
-                                                  title="แก้ไข Lot / วันหมดอายุ / จำนวน / ทุน"
-                                                >
-                                                  <Pencil className="w-3 h-3" />
-                                                  <span>แก้ไข</span>
-                                                </button>
+                                                <div className="inline-flex items-center gap-1">
+                                                  <button
+                                                    type="button"
+                                                    onClick={() => handleStartEditReceiptItem(r.receiveno, idx, it)}
+                                                    className="inline-flex items-center gap-1 px-2 py-1 rounded border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 font-semibold cursor-pointer"
+                                                    title="เปลี่ยนตัวยา / แก้ไข Lot / วันหมดอายุ / จำนวน / ทุน"
+                                                  >
+                                                    <Pencil className="w-3 h-3" />
+                                                    <span>แก้ไข</span>
+                                                  </button>
+                                                  <button
+                                                    type="button"
+                                                    disabled={deletingReceiptItemKey === rowKey}
+                                                    onClick={() => handleDeleteReceiptItem(r.receiveno, idx, it)}
+                                                    className="inline-flex items-center p-1 rounded border border-rose-200 bg-white hover:bg-rose-50 text-rose-600 cursor-pointer disabled:opacity-50"
+                                                    title="ลบเฉพาะแถวรายการยานี้ออกจากใบรับยา"
+                                                  >
+                                                    <Trash2 className="w-3 h-3" />
+                                                  </button>
+                                                </div>
                                               )}
                                             </td>
                                           </tr>
