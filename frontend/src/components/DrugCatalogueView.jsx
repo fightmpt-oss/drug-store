@@ -125,6 +125,7 @@ export default function DrugCatalogueView() {
   const [pcuAudit, setPcuAudit] = useState(null);
   const [herbsAudit, setHerbsAudit] = useState(null);
   const [sqlData, setSqlData] = useState(null);
+  const [dtamTotalActive, setDtamTotalActive] = useState(null);
 
   // Filters
   const [pcuFilter, setPcuFilter] = useState('all'); // 'all', 'complete', 'discrepancy', 'missing'
@@ -167,14 +168,18 @@ export default function DrugCatalogueView() {
       if (activePcu) setSelectedPcuFile(activePcu);
       if (activeHerbs) setSelectedHerbsFile(activeHerbs);
 
-      // 2. Fetch audits
-      const [pcuRes, herbsRes] = await Promise.all([
+      // 2. Fetch audits + DTAM total count
+      const [pcuRes, herbsRes, dtamRes] = await Promise.all([
         api.auditPcuCatalogue(activePcu),
-        api.auditSaraphiHerbs(activeHerbs)
+        api.auditSaraphiHerbs(activeHerbs),
+        api.getDtamStatus(false).catch(() => null)
       ]);
 
       if (pcuRes.success) setPcuAudit(pcuRes.data);
       if (herbsRes.success) setHerbsAudit(herbsRes.data);
+      if (dtamRes?.success && dtamRes.data?.stats?.totalActive) {
+        setDtamTotalActive(dtamRes.data.stats.totalActive);
+      }
 
       // 3. Generate initial SQL
       const sqlRes = await api.generateCatalogueSql({
@@ -617,73 +622,121 @@ export default function DrugCatalogueView() {
         </div>
       </div>
 
-      {/* Navigation Sub-Tabs */}
-      <div className="flex border-b border-slate-200 gap-2 sm:gap-3 overflow-x-auto no-scrollbar">
-        <button
-          onClick={() => setActiveSubTab('pcu')}
-          className={`flex items-center space-x-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b-2 font-bold text-sm sm:text-base lg:text-lg transition-all cursor-pointer shrink-0 ${
-            activeSubTab === 'pcu'
-              ? 'border-blue-600 text-blue-700 bg-blue-50/60 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <FileSpreadsheet className="w-4 h-4 sm:w-5 sm:h-5" />
-          <span>บัญชียา รพ.สต. {pcuAudit?.pcuCode ? `(${pcuAudit.pcuCode})` : ''}</span>
-          {pcuAudit?.summary && (
-            <span className="px-2.5 py-0.5 rounded-full bg-slate-200 text-slate-700 text-xs sm:text-sm font-bold">
-              {pcuAudit.summary.total} รายการ
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('herbs')}
-          className={`flex items-center space-x-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b-2 font-bold text-sm sm:text-base lg:text-lg transition-all cursor-pointer shrink-0 ${
-            activeSubTab === 'herbs'
-              ? 'border-emerald-600 text-emerald-700 bg-emerald-50/60 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Leaf className="w-4 h-4 sm:w-5 sm:h-5" />
-          <span>ยา/สมุนไพร รพ.แม่ข่าย (CUP)</span>
-          {herbsAudit?.summary && (
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-xs sm:text-sm font-bold">
-              {herbsAudit.summary.total} รายการ
-            </span>
-          )}
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('dtam')}
-          className={`flex items-center space-x-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b-2 font-bold text-sm sm:text-base lg:text-lg transition-all cursor-pointer shrink-0 ${
-            activeSubTab === 'dtam'
-              ? 'border-teal-600 text-teal-700 bg-teal-50/70 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <Leaf className="w-4 h-4 sm:w-5 sm:h-5 text-emerald-600" />
-          <span>ตรวจรหัสสมุนไพร DTAM 24 หลัก</span>
-          <span className="px-2 py-0.5 rounded-full bg-teal-100 text-teal-800 text-xs sm:text-sm font-bold">
-            แพทย์แผนไทย 44,541 รายการ
-          </span>
-        </button>
-
-        <button
-          onClick={() => setActiveSubTab('sql')}
-          className={`flex items-center space-x-2 px-4 sm:px-5 py-3 sm:py-3.5 border-b-2 font-bold text-sm sm:text-base lg:text-lg transition-all cursor-pointer shrink-0 ${
-            activeSubTab === 'sql'
-              ? 'border-purple-600 text-purple-700 bg-purple-50/60 rounded-t-xl'
-              : 'border-transparent text-slate-500 hover:text-slate-800'
-          }`}
-        >
-          <FileCode2 className="w-4 h-4 sm:w-5 sm:h-5" />
-          <span>ชุดคำสั่ง SQL ปรับปรุงฐาน JHCIS</span>
-          {sqlData && (
-            <span className="px-2.5 py-0.5 rounded-full bg-purple-100 text-purple-800 text-xs sm:text-sm font-bold">
-              {sqlData.totalUpdates} คำสั่ง
-            </span>
-          )}
-        </button>
+      {/* Navigation Sub-Tabs — Adaptive 4-Card Segmented Bar (Zero Overflow across all screen sizes) */}
+      <div
+        role="tablist"
+        aria-label="หมวดตรวจสอบ Drug Catalogue"
+        className="bg-slate-100/90 p-1.5 sm:p-2 rounded-2xl border border-slate-200/90 shadow-inner grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-2"
+      >
+        {[
+          {
+            id: 'pcu',
+            label: `บัญชียา รพ.สต.${pcuAudit?.pcuCode ? ` (${pcuAudit.pcuCode})` : ''}`,
+            subtitle: 'เทียบตาราง cdrug',
+            badge: pcuAudit?.summary ? `${pcuAudit.summary.total.toLocaleString()} รายการ` : null,
+            icon: FileSpreadsheet,
+            activeCard: 'bg-white border-blue-300 shadow-md ring-1 ring-blue-500/20',
+            activeBar: 'bg-blue-600',
+            activeIcon: 'bg-linear-to-br from-blue-600 to-indigo-600 text-white shadow-sm',
+            inactiveIcon: 'bg-blue-50 text-blue-600 border border-blue-100',
+            activeTitle: 'text-blue-950',
+            activeBadge: 'bg-blue-100 text-blue-800 border-blue-200',
+            inactiveBadge: 'bg-slate-200/80 text-slate-700 border-slate-200'
+          },
+          {
+            id: 'herbs',
+            label: 'ยา/สมุนไพร รพ.แม่ข่าย (CUP)',
+            subtitle: 'บัญชีเครือข่าย CUP',
+            badge: herbsAudit?.summary ? `${herbsAudit.summary.total.toLocaleString()} รายการ` : null,
+            icon: Leaf,
+            activeCard: 'bg-white border-emerald-300 shadow-md ring-1 ring-emerald-500/20',
+            activeBar: 'bg-emerald-600',
+            activeIcon: 'bg-linear-to-br from-emerald-600 to-teal-600 text-white shadow-sm',
+            inactiveIcon: 'bg-emerald-50 text-emerald-600 border border-emerald-100',
+            activeTitle: 'text-emerald-950',
+            activeBadge: 'bg-emerald-100 text-emerald-800 border-emerald-200',
+            inactiveBadge: 'bg-emerald-50 text-emerald-800 border-emerald-200/80'
+          },
+          {
+            id: 'dtam',
+            label: 'รหัสสมุนไพร DTAM 24 หลัก',
+            subtitle: 'กรมการแพทย์แผนไทยฯ',
+            badge: dtamTotalActive ? `${dtamTotalActive.toLocaleString()} รายการ` : 'DTAM 24 หลัก',
+            icon: ShieldCheck,
+            activeCard: 'bg-white border-teal-300 shadow-md ring-1 ring-teal-500/20',
+            activeBar: 'bg-teal-600',
+            activeIcon: 'bg-linear-to-br from-teal-600 to-cyan-600 text-white shadow-sm',
+            inactiveIcon: 'bg-teal-50 text-teal-600 border border-teal-100',
+            activeTitle: 'text-teal-950',
+            activeBadge: 'bg-teal-100 text-teal-800 border-teal-200',
+            inactiveBadge: 'bg-teal-50 text-teal-800 border-teal-200/80'
+          },
+          {
+            id: 'sql',
+            label: 'ชุดคำสั่ง SQL ปรับปรุง JHCIS',
+            subtitle: 'สคริปต์ .sql (Read-Only)',
+            badge: sqlData ? `${sqlData.totalUpdates.toLocaleString()} คำสั่ง` : null,
+            icon: FileCode2,
+            activeCard: 'bg-white border-purple-300 shadow-md ring-1 ring-purple-500/20',
+            activeBar: 'bg-purple-600',
+            activeIcon: 'bg-linear-to-br from-purple-600 to-violet-600 text-white shadow-sm',
+            inactiveIcon: 'bg-purple-50 text-purple-600 border border-purple-100',
+            activeTitle: 'text-purple-950',
+            activeBadge: 'bg-purple-100 text-purple-800 border-purple-200',
+            inactiveBadge: 'bg-purple-50 text-purple-800 border-purple-200/80'
+          }
+        ].map((tab) => {
+          const Icon = tab.icon;
+          const isActive = activeSubTab === tab.id;
+          const titleSizeClass = fontSizeScale === 'xlarge'
+            ? 'text-sm sm:text-base'
+            : fontSizeScale === 'large'
+            ? 'text-sm'
+            : 'text-xs sm:text-[13px]';
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              aria-selected={isActive}
+              onClick={() => setActiveSubTab(tab.id)}
+              title={tab.label}
+              className={`group w-full min-w-0 text-left rounded-xl p-2.5 sm:p-3 border transition-all duration-200 flex items-center gap-2.5 sm:gap-3 cursor-pointer relative overflow-hidden ${
+                isActive
+                  ? tab.activeCard
+                  : 'bg-white/60 hover:bg-white border-transparent hover:border-slate-200/90 hover:shadow-xs text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {isActive && (
+                <span className={`absolute left-0 top-2 bottom-2 w-1 rounded-r-full ${tab.activeBar}`} />
+              )}
+              <div className={`w-9 h-9 sm:w-10 sm:h-10 rounded-xl flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-105 ${
+                isActive ? tab.activeIcon : tab.inactiveIcon
+              }`}>
+                <Icon className="w-4.5 h-4.5 sm:w-5 sm:h-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className={`font-extrabold leading-snug truncate ${titleSizeClass} ${
+                  isActive ? tab.activeTitle : 'text-slate-700 group-hover:text-slate-900'
+                }`}>
+                  {tab.label}
+                </div>
+                <div className="flex items-center justify-between gap-1.5 mt-0.5 min-w-0">
+                  <span className="text-[11px] text-slate-500 truncate">
+                    {tab.subtitle}
+                  </span>
+                  {tab.badge && (
+                    <span className={`px-2 py-0.5 rounded-full border text-[10px] sm:text-[11px] font-bold tabular-nums shrink-0 whitespace-nowrap ${
+                      isActive ? tab.activeBadge : tab.inactiveBadge
+                    }`}>
+                      {tab.badge}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+          );
+        })}
       </div>
 
       {/* TAB 1: PCU APPROVED */}
